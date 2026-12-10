@@ -91,7 +91,7 @@ export function VerificationChatView({
               Case #{caseData.id.slice(-6).toUpperCase()} · {caseData.category}
             </p>
             <h2 className="font-display text-2xl font-semibold mt-0.5">
-              Ownership Verification
+              Ownership Verification Transcript
             </h2>
           </div>
           <span className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
@@ -102,7 +102,7 @@ export function VerificationChatView({
 
         <div className="flex flex-col md:flex-row items-stretch justify-between gap-4">
           <div className="flex-1 space-y-2">
-            <p className="text-xs font-semibold text-[var(--accent-primary)]">Your Lost Report</p>
+            <p className="text-xs font-semibold text-[var(--accent-primary)]">Lost Report</p>
             <ItemEvidenceVisual
               photoUrl={caseData.lostItem?.photoUrl || ''}
               alt={caseData.lostItem?.title || 'Lost item'}
@@ -126,7 +126,7 @@ export function VerificationChatView({
         </div>
       </div>
 
-      {/* Verification Chat Thread */}
+      {/* Verification Interrogation Transcript */}
       <div className="evidence-surface rounded-[20px] p-6 space-y-6">
         {caseData.questions.length === 0 && !isVerified ? (
           <div className="py-6 text-center space-y-4">
@@ -150,34 +150,36 @@ export function VerificationChatView({
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmitAnswers} className="space-y-5">
-            <div className="space-y-4">
+          <form onSubmit={handleSubmitAnswers} className="space-y-6">
+            <div className="divide-y divide-[var(--border-subtle)]">
               {caseData.questions.map((q, idx) => (
-                <div
-                  key={idx}
-                  className="rounded-2xl p-4 bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-3"
-                >
+                <div key={idx} className="py-5 first:pt-0 last:pb-0 space-y-3">
                   <div className="flex items-start gap-3">
-                    <span className="font-mono-num text-xs font-semibold text-[var(--accent-primary)] pt-0.5">
-                      Q{idx + 1}
+                    <span className="font-mono-num text-xs font-semibold text-[var(--accent-primary)] pt-0.5 shrink-0">
+                      0{idx + 1}.
                     </span>
-                    <p className="text-sm font-medium text-[var(--text-primary)] leading-relaxed">
-                      {q}
-                    </p>
+                    <div className="space-y-1">
+                      <p className="text-xs text-[var(--text-secondary)]">Verification Agent Prompt</p>
+                      <p className="text-sm font-medium text-[var(--text-primary)] leading-relaxed">
+                        {q}
+                      </p>
+                    </div>
                   </div>
-                  <input
-                    type="text"
-                    required
-                    disabled={isVerified}
-                    value={answers[idx] || ''}
-                    onChange={(e) => {
-                      const next = [...answers];
-                      next[idx] = e.target.value;
-                      setAnswers(next);
-                    }}
-                    placeholder="Type your answer..."
-                    className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] disabled:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
-                  />
+                  <div className="pl-7">
+                    <input
+                      type="text"
+                      required
+                      disabled={isVerified}
+                      value={answers[idx] || ''}
+                      onChange={(e) => {
+                        const next = [...answers];
+                        next[idx] = e.target.value;
+                        setAnswers(next);
+                      }}
+                      placeholder="Your answer by memory or detail..."
+                      className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)] disabled:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
+                    />
+                  </div>
                 </div>
               ))}
             </div>
@@ -208,7 +210,7 @@ export function VerificationChatView({
               </p>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)]">
               <p className="text-xs text-[var(--text-secondary)]">
                 Per-answer correctness is never disclosed to protect item security.
               </p>

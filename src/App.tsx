@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
-import { LogOut, Moon, RefreshCw, Shield, Sun } from 'lucide-react';
+import { ArrowRight, LogOut, Moon, RefreshCw, Shield, Sun, UserCheck } from 'lucide-react';
 import {
   AgentLogDoc,
   EnrichedCaseView,
@@ -8,16 +7,17 @@ import {
   PublicItemView,
   StatsResponse,
   UserProfile,
+  UserRole,
 } from '../shared/types';
 import { AgentTimelineRail } from './components/AgentTimelineRail';
+import { CampusZoneAtlas } from './components/CampusZoneAtlas';
 import { CaseBoardView } from './components/CaseBoardView';
 import { HandoverView } from './components/HandoverView';
 import { MatchThreadConnector } from './components/MatchThreadConnector';
 import { ReportItemView } from './components/ReportItemView';
 import { StaffDashboardView } from './components/StaffDashboardView';
 import { VerificationChatView } from './components/VerificationChatView';
-import { apiFetch } from './lib/api';
-import { auth, signInWithGoogle, signOutUser } from './lib/firebase';
+import { apiFetch, getSessionToken, loginDemo, logoutDemo } from './lib/api';
 
 type Screen =
   | 'board'
@@ -27,12 +27,21 @@ type Screen =
   | 'handover'
   | 'staff';
 
+const PREVIEW_FACTORS = [
+  { key: 'appearance', label: 'Appearance & Visuals', weight: '35%', score: '95%', note: 'Apple midnight blue smartphone in clear MagSafe ring case with crescent decal.' },
+  { key: 'description', label: 'Description & Marks', weight: '25%', score: '91%', note: 'Matches study-table location details and transparent ring case description.' },
+  { key: 'time', label: '72h Time Proximity', weight: '20%', score: '97%', note: 'Found 2 hours after last seen window on Science Library Level 2.' },
+  { key: 'zone', label: 'Campus Zone Distance', weight: '20%', score: '100%', note: 'Both reports originate inside Science Library.' },
+] as const;
+
 export default function App() {
-  const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [authError, setAuthError] = useState('');
-  const [signingIn, setSigningIn] = useState(false);
+  const [signingInKey, setSigningInKey] = useState<string | null>(null);
+  const [showCustomDemo, setShowCustomDemo] = useState(false);
+  const [customName, setCustomName] = useState('');
+  const [customRole, setCustomRole] = useState<UserRole>('user');
+  const [activePreviewFactor, setActivePreviewFactor] = useState<string>('appearance');
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('lfd-theme');
@@ -61,7 +70,7 @@ export default function App() {
   }, [theme]);
 
   const refreshAll = useCallback(async () => {
-    if (!auth.currentUser) return;
+    if (!getSessionToken()) return;
     setLoadingData(true);
     setDataError('');
     try {
@@ -86,34 +95,52 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-      if (user) {
-        refreshAll();
-      } else {
-        setUserProfile(null);
-        setCases([]);
-        setOpenItems([]);
-        setLogs([]);
-        setNotifications([]);
-        setStats(null);
-      }
-    });
-    return unsub;
-  }, [refreshAll]);
-
-  async function handleGoogleSignIn() {
+  async function handleDemoEnter(preset: 'staff' | 'claimant' | 'finder') {
     setAuthError('');
-    setSigningIn(true);
+    setSigningInKey(preset);
     try {
-      await signInWithGoogle();
+      const { user } = await loginDemo({ preset });
+      setUserProfile(user);
+      if (preset !== 'staff' && screen === 'staff') {
+        setScreen('board');
+      }
+      await refreshAll();
     } catch (err: any) {
-      setAuthError(err?.message || 'Google sign-in failed.');
+      setAuthError(err?.message || 'Could not start demo session.');
     } finally {
-      setSigningIn(false);
+      setSigningInKey(null);
     }
+  }
+
+  async function handleCustomDemoSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError('');
+    setSigningInKey('custom');
+    try {
+      const { user } = await loginDemo({
+        displayName: customName.trim(),
+        role: customRole,
+      });
+      setUserProfile(user);
+      setScreen('board');
+      await refreshAll();
+    } catch (err: any) {
+      setAuthError(err?.message || 'Could not create custom demo session.');
+    } finally {
+      setSigningInKey(null);
+    }
+  }
+
+  async function handleSignOut() {
+    await logoutDemo();
+    setUserProfile(null);
+    setCases([]);
+    setOpenItems([]);
+    setLogs([]);
+    setNotifications([]);
+    setStats(null);
+    setSelectedCaseId(null);
+    setScreen('board');
   }
 
   async function handleMarkNotificationRead(id: string) {
@@ -155,13 +182,15 @@ export default function App() {
 
   const selectedCase = cases.find((c) => c.id === selectedCaseId) || null;
   const isStaff = userProfile?.role === 'staff';
+  const currentPreview =
+    PREVIEW_FACTORS.find((f) => f.key === activePreviewFactor) || PREVIEW_FACTORS[0];
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-screen flex flex-col evidence-canvas">
       {/* 3-Zone Top Bar */}
       <header className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 backdrop-blur-md">
         <div className="max-w-[1400px] mx-auto px-6 py-4 flex items-center justify-between gap-8">
-          {/* Zone 1: Brand Wordmark */}
+          {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
             onClick={() => setScreen('board')}
@@ -171,7 +200,7 @@ export default function App() {
           </button>
 
           {/* Zone 2: Single-line Navigation Links */}
-          {firebaseUser && (
+          {userProfile && (
             <nav aria-label="Primary" className="hidden md:flex items-center gap-7 text-sm font-medium text-[var(--text-secondary)]">
               <button
                 type="button"
@@ -216,23 +245,23 @@ export default function App() {
 
           {/* Zone 3: Single Primary Action */}
           <div className="shrink-0">
-            {firebaseUser ? (
+            {userProfile ? (
               <button
                 type="button"
-                onClick={() => signOutUser()}
+                onClick={handleSignOut}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold evidence-surface text-[var(--text-primary)] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
               >
                 <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                Sign Out
+                End Demo Session
               </button>
             ) : (
               <button
                 type="button"
-                onClick={handleGoogleSignIn}
-                disabled={signingIn}
+                onClick={() => handleDemoEnter('staff')}
+                disabled={signingInKey !== null}
                 className="px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] whitespace-nowrap shrink-0 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
               >
-                {signingIn ? 'Signing in...' : 'Sign in with Google'}
+                {signingInKey === 'staff' ? 'Opening Desk...' : 'Enter Staff Demo'}
               </button>
             )}
           </div>
@@ -240,81 +269,214 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      {!authReady ? (
-        <main className="flex-1 flex items-center justify-center p-8">
-          <p className="text-sm text-[var(--text-secondary)]">Preparing evidence desk...</p>
-        </main>
-      ) : !firebaseUser ? (
-        <main className="flex-1 max-w-[1200px] w-full mx-auto px-6 py-12 md:py-20 space-y-12">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-            <div className="lg:col-span-6 space-y-6">
-              <p className="text-xs font-medium text-[var(--accent-primary)]">
-                Campus &amp; Event Recovery Platform
-              </p>
-              <h1 className="font-display text-4xl md:text-5xl font-semibold leading-[1.12] text-balance">
-                Every lost item traced, verified, and returned with confidence.
-              </h1>
-              <p className="text-base text-[var(--text-secondary)] leading-relaxed max-w-xl">
-                Five coordinated server agents inspect submitted photos, score visual and spatial proximity, challenge claimants with private ownership questions, and issue QR pickup passes.
-              </p>
-              <div className="flex flex-wrap items-center gap-4 pt-1">
-                <button
-                  type="button"
-                  onClick={handleGoogleSignIn}
-                  disabled={signingIn}
-                  className="px-6 py-3 rounded-2xl text-sm font-semibold bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
-                >
-                  {signingIn ? 'Connecting Google Account...' : 'Sign in with Google'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-                  className="inline-flex items-center gap-2 px-4 py-3 rounded-2xl text-sm font-medium evidence-surface text-[var(--text-primary)]"
-                >
-                  {theme === 'dark' ? <Sun className="w-4 h-4" aria-hidden="true" /> : <Moon className="w-4 h-4" aria-hidden="true" />}
-                  {theme === 'dark' ? 'Light Theme' : 'Midnight Theme'}
-                </button>
-              </div>
-              {authError && (
-                <p role="alert" className="text-sm text-[var(--accent-thread)]">
-                  {authError}
+      {!userProfile ? (
+        <main className="flex-1 max-w-[1280px] w-full mx-auto px-6 py-10 md:py-16 space-y-12">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
+            {/* Left Column: Direct Demo Login Desk */}
+            <div className="lg:col-span-6 flex flex-col justify-between space-y-7">
+              <div className="space-y-4">
+                <p className="text-xs font-medium text-[var(--accent-primary)]">
+                  Campus &amp; Event Evidence Desk
                 </p>
-              )}
+                <h1 className="font-display text-4xl md:text-5xl font-semibold leading-[1.1] text-balance">
+                  Every lost belonging traced, challenged, and returned.
+                </h1>
+                <p className="text-base text-[var(--text-secondary)] leading-relaxed max-w-xl">
+                  Launch directly into the live case board as a campus investigator, student claimant, or desk finder. No external sign-in required.
+                </p>
+              </div>
+
+              {/* Direct 1-Click Demo Personas */}
+              <div className="space-y-3">
+                <p className="text-xs font-medium text-[var(--text-secondary)]">
+                  Choose a direct demo session:
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleDemoEnter('staff')}
+                    disabled={signingInKey !== null}
+                    className="text-left p-4 rounded-2xl bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] space-y-1.5 transition-opacity disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold">Staff Detective</span>
+                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </div>
+                    <p className="font-display text-base font-semibold">Maya Lin</p>
+                    <p className="text-[11px] opacity-80">Full board, approvals &amp; reset</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDemoEnter('claimant')}
+                    disabled={signingInKey !== null}
+                    className="text-left p-4 rounded-2xl evidence-surface text-[var(--text-primary)] space-y-1.5 hover:border-[var(--accent-primary)] transition-colors disabled:opacity-60"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-[var(--accent-primary)]">
+                        Claimant
+                      </span>
+                      <ArrowRight className="w-3.5 h-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                    </div>
+                    <p className="font-display text-base font-semibold">Alex Rivera</p>
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      Report lost &amp; verify ownership
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDemoEnter('finder')}
+                    disabled={signingInKey !== null}
+                    className="text-left p-4 rounded-2xl evidence-surface text-[var(--text-primary)] space-y-1.5 hover:border-[var(--accent-thread)] transition-colors disabled:opacity-60"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-[var(--accent-thread)]">
+                        Finder Desk
+                      </span>
+                      <ArrowRight className="w-3.5 h-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                    </div>
+                    <p className="font-display text-base font-semibold">Sam Chen</p>
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      Log found photos &amp; sealed notes
+                    </p>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomDemo((v) => !v)}
+                    className="text-xs font-medium text-[var(--accent-primary)] hover:underline"
+                  >
+                    {showCustomDemo ? 'Hide custom persona' : 'Or enter with a custom demo name'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    {theme === 'dark' ? (
+                      <Sun className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <Moon className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    {theme === 'dark' ? 'Switch to Archival Cream' : 'Switch to Midnight'}
+                  </button>
+                </div>
+
+                {showCustomDemo && (
+                  <form
+                    onSubmit={handleCustomDemoSubmit}
+                    className="evidence-surface rounded-2xl p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+                  >
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={60}
+                      value={customName}
+                      onChange={(e) => setCustomName(e.target.value)}
+                      placeholder="Your name (e.g., Jordan Lee)"
+                      aria-label="Custom demo name"
+                      className="flex-1 px-3 py-2 rounded-xl text-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
+                    />
+                    <select
+                      value={customRole}
+                      onChange={(e) => setCustomRole(e.target.value as UserRole)}
+                      aria-label="Custom demo role"
+                      className="px-3 py-2 rounded-xl text-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
+                    >
+                      <option value="user">Campus Member</option>
+                      <option value="staff">Staff Investigator</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={signingInKey !== null}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] whitespace-nowrap"
+                    >
+                      Enter Desk
+                    </button>
+                  </form>
+                )}
+
+                {authError && (
+                  <p role="alert" className="text-sm text-[var(--accent-thread)]">
+                    {authError}
+                  </p>
+                )}
+              </div>
             </div>
 
-            {/* Visual Demonstration of Signature Coral Match Thread */}
-            <div className="lg:col-span-6 evidence-surface rounded-[20px] p-6 space-y-5">
+            {/* Right Column: Interactive Forensic Evidence Dossier & Spatial Map */}
+            <div className="lg:col-span-6 evidence-surface rounded-[20px] p-6 flex flex-col justify-between space-y-5">
               <div className="flex items-center justify-between text-xs text-[var(--text-secondary)] pb-3 border-b border-[var(--border-subtle)]">
                 <span className="font-mono-num font-semibold text-[var(--text-primary)]">
-                  Sample Case #PHONE-01
+                  Live Dossier #PHONE-01
                 </span>
                 <span>Science Library · 93% Match</span>
               </div>
+
               <div className="flex flex-col md:flex-row items-center gap-3">
                 <div className="flex-1 w-full rounded-xl p-4 bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
-                  <span className="text-xs font-semibold text-[var(--accent-primary)]">Lost Report</span>
+                  <span className="text-xs font-semibold text-[var(--accent-primary)]">Lost Folio</span>
                   <p className="font-display text-base font-semibold">Midnight Blue iPhone 15 Pro</p>
-                  <p className="text-xs text-[var(--text-secondary)]">Clear MagSafe case · Crescent decal</p>
+                  <p className="text-xs text-[var(--text-secondary)]">Clear MagSafe ring · Crescent decal</p>
                 </div>
                 <MatchThreadConnector score={0.93} />
                 <div className="flex-1 w-full rounded-xl p-4 bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
-                  <span className="text-xs font-semibold text-[var(--accent-thread)]">Found Submission</span>
+                  <span className="text-xs font-semibold text-[var(--accent-thread)]">Found Folio</span>
                   <p className="font-display text-base font-semibold">Dark Blue Smartphone</p>
-                  <p className="text-xs text-[var(--text-secondary)]">Blurred photo · Sealed lockscreen note</p>
+                  <p className="text-xs text-[var(--text-secondary)]">Blurred preview · Sealed lockscreen note</p>
                 </div>
               </div>
+
+              {/* Interactive Scoring Signal Inspector */}
+              <div className="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
+                <div className="flex flex-wrap gap-1.5">
+                  {PREVIEW_FACTORS.map((f) => (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => setActivePreviewFactor(f.key)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                        activePreviewFactor === f.key
+                          ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-fg)]'
+                          : 'bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {f.label} · {f.score}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  <span className="font-mono-num text-[var(--text-primary)] font-semibold mr-2">
+                    Weight {currentPreview.weight}
+                  </span>
+                  {currentPreview.note}
+                </p>
+              </div>
+
+              <CampusZoneAtlas
+                highlightedPair={{ lostZone: 'Science Library', foundZone: 'Engineering Hall' }}
+                compact
+              />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 pt-4">
+          {/* 4-Step Editorial Workflow Strip (No repetitive bordered card boxes) */}
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-6 pt-8 border-t border-[var(--border-subtle)]">
             {[
               ['01. Intake Vision', 'Extracts category, color, brand, and marks automatically from uploaded photos.'],
-              ['02. Evidence Thread', 'Scores appearance, description, 72h time decay, and campus zone distance.'],
-              ['03. Semantic Check', 'Generates 3 private ownership questions and judges meaning at 2-of-3 pass.'],
-              ['04. QR Handover', 'Assigns pickup desk, generates verification QR, and enforces staff sign-off.'],
+              ['02. Coral Signal Thread', 'Scores visual appearance, description similarity, 72h time decay, and campus zone proximity.'],
+              ['03. Private Challenge', 'Composes 3 ownership questions from sealed finder notes and passes at 2 of 3 by meaning.'],
+              ['04. QR Desk Handover', 'Assigns pickup desk, generates verification QR, and enforces staff sign-off for high-value items.'],
             ].map(([title, desc]) => (
-              <div key={title} className="evidence-surface rounded-2xl p-5 space-y-1.5">
-                <h2 className="font-display text-base font-semibold">{title}</h2>
+              <div key={title} className="space-y-1.5">
+                <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                  {title}
+                </h2>
                 <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{desc}</p>
               </div>
             ))}
@@ -322,25 +484,19 @@ export default function App() {
         </main>
       ) : (
         <div className="flex-1 max-w-[1400px] w-full mx-auto px-6 py-6 space-y-6">
-          {/* Workspace Sub-Toolbar (Account context, mobile nav, theme switch) */}
+          {/* Workspace Sub-Toolbar (Persona switcher, mobile nav, refresh, theme) */}
           <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[var(--border-subtle)]">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
               <span className="font-semibold text-[var(--text-primary)]">
-                {userProfile?.displayName || firebaseUser.displayName}
+                {userProfile.displayName}
               </span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 capitalize">
                 {isStaff && <Shield className="w-3.5 h-3.5 text-[var(--accent-primary)]" aria-hidden="true" />}
-                {userProfile?.role || 'user'} role
+                {userProfile.role} role
               </span>
-              {stats && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono-num">
-                    {stats.matched} matched · {stats.returned} returned
-                  </span>
-                </>
-              )}
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-num">{userProfile.email}</span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -369,12 +525,47 @@ export default function App() {
                 ))}
               </div>
 
+              {/* Quick Demo Persona Switcher */}
+              <div className="hidden sm:flex items-center gap-1 p-1 rounded-xl evidence-surface">
+                <span className="px-2 text-[11px] text-[var(--text-secondary)] inline-flex items-center gap-1">
+                  <UserCheck className="w-3 h-3" aria-hidden="true" />
+                  Switch:
+                </span>
+                {(
+                  [
+                    ['staff', 'Staff'],
+                    ['claimant', 'Claimant'],
+                    ['finder', 'Finder'],
+                  ] as const
+                ).map(([presetKey, label]) => {
+                  const isCurrent =
+                    (presetKey === 'staff' && userProfile.uid === 'demo_staff_maya') ||
+                    (presetKey === 'claimant' && userProfile.uid === 'demo_user_alex') ||
+                    (presetKey === 'finder' && userProfile.uid === 'demo_user_sam');
+                  return (
+                    <button
+                      key={presetKey}
+                      type="button"
+                      onClick={() => handleDemoEnter(presetKey)}
+                      disabled={signingInKey !== null}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                        isCurrent
+                          ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-fg)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
               <button
                 type="button"
                 onClick={refreshAll}
                 disabled={loadingData}
                 aria-label="Refresh board"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium evidence-surface text-[var(--text-primary)]"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium evidence-surface text-[var(--text-primary)] whitespace-nowrap shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`} aria-hidden="true" />
                 Refresh
@@ -384,10 +575,10 @@ export default function App() {
                 type="button"
                 onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
                 aria-label="Toggle color theme"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium evidence-surface text-[var(--text-primary)]"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium evidence-surface text-[var(--text-primary)] whitespace-nowrap shrink-0"
               >
                 {theme === 'dark' ? <Sun className="w-3.5 h-3.5" aria-hidden="true" /> : <Moon className="w-3.5 h-3.5" aria-hidden="true" />}
-                {theme === 'dark' ? 'Light' : 'Midnight'}
+                {theme === 'dark' ? 'Cream' : 'Midnight'}
               </button>
             </div>
           </div>
@@ -405,6 +596,7 @@ export default function App() {
                 <CaseBoardView
                   cases={cases}
                   openItems={openItems}
+                  stats={stats}
                   loading={loadingData && cases.length === 0}
                   onStartVerify={(c) => {
                     setSelectedCaseId(c.id);
@@ -462,7 +654,7 @@ export default function App() {
               {screen === 'handover' && selectedCase && (
                 <HandoverView
                   caseData={selectedCase}
-                  userRole={userProfile?.role || 'user'}
+                  userRole={userProfile.role}
                   onUpdated={handleCaseUpdated}
                   onBack={() => setScreen('board')}
                 />

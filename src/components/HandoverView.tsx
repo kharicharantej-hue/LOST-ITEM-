@@ -64,14 +64,15 @@ export function HandoverView({ caseData, userRole, onUpdated, onBack }: Handover
         Back to Case Board
       </button>
 
+      {/* Tactile Claim Ticket Pass */}
       <div className="evidence-surface rounded-[20px] p-6 md:p-8 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[var(--border-subtle)]">
           <div>
             <p className="text-xs font-mono-num text-[var(--text-secondary)]">
-              Case #{caseData.id.slice(-6).toUpperCase()} · {caseData.category}
+              Release Pass · Case #{caseData.id.slice(-6).toUpperCase()} · {caseData.category}
             </p>
             <h2 className="font-display text-2xl font-semibold mt-0.5">
-              {isClosed ? 'Handover Completed' : 'Pickup Pass & Handover'}
+              {isClosed ? 'Handover Completed' : 'Verified Pickup Pass'}
             </h2>
           </div>
 
@@ -83,43 +84,45 @@ export function HandoverView({ caseData, userRole, onUpdated, onBack }: Handover
           </span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
-          {/* QR & Pickup Code */}
-          <div className="rounded-2xl p-6 bg-[var(--bg-canvas)] border border-[var(--border-subtle)] flex flex-col items-center text-center space-y-4">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
+          {/* QR Code & Release Code */}
+          <div className="md:col-span-5 flex flex-col items-center text-center space-y-4">
             {caseData.qrCodeDataUrl ? (
               <img
                 src={caseData.qrCodeDataUrl}
                 alt={`Pickup QR code ${caseData.pickupCode}`}
-                className="w-48 h-48 rounded-xl border border-[var(--border-subtle)] bg-[#F7F3EE] p-2"
+                className="w-48 h-48 rounded-2xl border border-[var(--border-subtle)] bg-[#F7F3EE] p-2.5"
               />
             ) : (
-              <div className="w-48 h-48 rounded-xl border border-[var(--border-subtle)] flex items-center justify-center text-xs text-[var(--text-secondary)]">
+              <div className="w-48 h-48 rounded-2xl border border-[var(--border-subtle)] flex items-center justify-center text-xs text-[var(--text-secondary)]">
                 QR pending generation
               </div>
             )}
             <div className="space-y-1">
-              <p className="text-xs text-[var(--text-secondary)]">Pickup Verification Code</p>
-              <p className="font-mono-num text-2xl font-bold tracking-wider text-[var(--accent-verified)]">
+              <p className="text-xs text-[var(--text-secondary)]">Desk Verification Code</p>
+              <p className="font-mono-num text-3xl font-bold tracking-wider text-[var(--accent-verified)]">
                 {caseData.pickupCode || 'PENDING'}
               </p>
             </div>
           </div>
 
           {/* Pickup Location & Unsealed Evidence Preview */}
-          <div className="space-y-5">
-            <div className="space-y-1.5">
+          <div className="md:col-span-7 space-y-5">
+            <div className="space-y-1">
               <p className="text-xs text-[var(--text-secondary)] flex items-center gap-1.5">
                 <MapPin className="w-3.5 h-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
                 Assigned Campus Pickup Point
               </p>
-              <p className="text-base font-semibold text-[var(--text-primary)]">
+              <p className="font-display text-xl font-semibold text-[var(--text-primary)]">
                 {caseData.pickupPoint || 'Student Union Lost & Found Desk'}
               </p>
             </div>
 
             {caseData.foundItem && (
               <div className="space-y-2">
-                <p className="text-xs text-[var(--text-secondary)]">Verified Evidence Photo</p>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Unsealed Evidence Photo (Unlocked after verification)
+                </p>
                 <ItemEvidenceVisual
                   photoUrl={caseData.foundItem.photoUrl}
                   alt={caseData.foundItem.title}
@@ -130,7 +133,7 @@ export function HandoverView({ caseData, userRole, onUpdated, onBack }: Handover
             )}
 
             {caseData.requiresStaffApproval && (
-              <div className="rounded-xl p-3.5 bg-[var(--bg-canvas)] border border-[var(--border-subtle)] flex items-start gap-2.5 text-xs">
+              <div className="flex items-start gap-2.5 text-xs pt-2 border-t border-[var(--border-subtle)]">
                 <ShieldCheck
                   className="w-4 h-4 shrink-0 mt-0.5"
                   style={{
@@ -156,7 +159,7 @@ export function HandoverView({ caseData, userRole, onUpdated, onBack }: Handover
           </p>
         )}
 
-        <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-[var(--border-subtle)]">
+        <div className="ticket-perforation flex flex-wrap items-center justify-end gap-3 pt-5">
           {isClosed ? (
             <span className="inline-flex items-center gap-2 text-sm font-medium text-[var(--accent-verified)]">
               <CheckCircle2 className="w-4 h-4" aria-hidden="true" />

@@ -1,16 +1,13 @@
 import crypto from 'crypto';
-import { getFirebaseConfig } from './firebaseAuth.ts';
+
+const IN_MEMORY_SEAL_KEY = crypto.randomBytes(32);
 
 function getSealKey(): Buffer {
   const configured = process.env.EVIDENCE_SEAL_KEY?.trim();
   if (configured && configured.length >= 16) {
     return crypto.createHash('sha256').update(configured).digest();
   }
-  const cfg = getFirebaseConfig();
-  return crypto
-    .createHash('sha256')
-    .update(`lfd-evidence-seal:${cfg.projectId}:${cfg.firestoreDatabaseId}`)
-    .digest();
+  return IN_MEMORY_SEAL_KEY;
 }
 
 export function sealSecret(plaintext: string): string {

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Camera, CheckCircle2, Loader2, Lock, Sparkles, Upload } from 'lucide-react';
+import { Camera, CheckCircle2, Loader2, Lock, MapPin, Sparkles, Upload } from 'lucide-react';
 import {
   EnrichedCaseView,
   ExtractedAttributes,
@@ -9,17 +9,7 @@ import {
 } from '../../shared/types';
 import { apiFetch } from '../lib/api';
 import { compressImageForUpload } from '../lib/imageUtils';
-
-const ZONES = [
-  'Science Library',
-  'Engineering Hall',
-  'Student Union',
-  'Dining Commons',
-  'Athletic Center',
-  'Arts Quad',
-  'Humanities Auditorium',
-  'North Bus Stop',
-];
+import { CAMPUS_ZONE_NODES, CampusZoneAtlas } from './CampusZoneAtlas';
 
 const CATEGORIES: ItemCategory[] = [
   'phone',
@@ -48,7 +38,7 @@ export function ReportItemView({ mode, onSubmitted, onInspectCase }: ReportItemV
   const [distinguishingMarks, setDistinguishingMarks] = useState('');
   const [description, setDescription] = useState('');
   const [privateNote, setPrivateNote] = useState('');
-  const [zone, setZone] = useState(ZONES[0]);
+  const [zone, setZone] = useState(CAMPUS_ZONE_NODES[2].name);
   const [occurredAt, setOccurredAt] = useState(() => {
     const now = new Date();
     now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
@@ -65,6 +55,8 @@ export function ReportItemView({ mode, onSubmitted, onInspectCase }: ReportItemV
     item: PublicItemView;
     matchedCase: EnrichedCaseView | null;
   } | null>(null);
+
+  const selectedZoneMeta = CAMPUS_ZONE_NODES.find((z) => z.name === zone);
 
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -221,8 +213,8 @@ export function ReportItemView({ mode, onSubmitted, onInspectCase }: ReportItemV
         </h2>
         <p className="text-sm text-[var(--text-secondary)]">
           {mode === 'lost'
-            ? 'Provide accurate appearance, location, and timing details so the Matching Agent can link your report.'
-            : 'Upload a photo for live attribute extraction. Your private note and full-resolution photo stay sealed until ownership is verified.'}
+            ? 'Pin the campus zone, timing, and appearance details so the Matching Agent can link your report.'
+            : 'Upload a photo for live attribute extraction. Private notes and full photos stay sealed until ownership is verified.'}
         </p>
       </div>
 
@@ -237,7 +229,7 @@ export function ReportItemView({ mode, onSubmitted, onInspectCase }: ReportItemV
             <p className="text-xs text-[var(--text-secondary)]">
               {mode === 'found'
                 ? 'Automatically extracts category, color, brand, visible text, and distinguishing marks.'
-                : 'Attach an old photo of your item if you have one to boost appearance scoring.'}
+                : 'Attach an old photo of your item to boost visual appearance scoring.'}
             </p>
           </div>
 
@@ -280,6 +272,22 @@ export function ReportItemView({ mode, onSubmitted, onInspectCase }: ReportItemV
             </div>
           </div>
         )}
+      </div>
+
+      {/* Interactive Campus Zone Atlas Picker */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
+            <MapPin className="w-3.5 h-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+            Campus Zone * — <strong className="text-[var(--text-primary)]">{zone}</strong>
+          </span>
+          {selectedZoneMeta && (
+            <span className="text-xs text-[var(--text-secondary)]">
+              Assigned Desk: {selectedZoneMeta.desk}
+            </span>
+          )}
+        </div>
+        <CampusZoneAtlas selectedZone={zone} onSelectZone={setZone} compact />
       </div>
 
       {/* Form Fields */}
@@ -338,21 +346,6 @@ export function ReportItemView({ mode, onSubmitted, onInspectCase }: ReportItemV
         </label>
 
         <label className="block space-y-1.5">
-          <span className="text-xs font-medium text-[var(--text-secondary)]">Campus Zone *</span>
-          <select
-            value={zone}
-            onChange={(e) => setZone(e.target.value)}
-            className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
-          >
-            {ZONES.map((z) => (
-              <option key={z} value={z}>
-                {z}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="block space-y-1.5">
           <span className="text-xs font-medium text-[var(--text-secondary)]">
             {mode === 'lost' ? 'Time Last Seen *' : 'Time Found *'}
           </span>
@@ -376,19 +369,19 @@ export function ReportItemView({ mode, onSubmitted, onInspectCase }: ReportItemV
             className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
           />
         </label>
-
-        <label className="block space-y-1.5">
-          <span className="text-xs font-medium text-[var(--text-secondary)]">Distinguishing Marks</span>
-          <input
-            type="text"
-            maxLength={500}
-            value={distinguishingMarks}
-            onChange={(e) => setDistinguishingMarks(e.target.value)}
-            placeholder="e.g., enamel fox pin, cracked corner, silver decal"
-            className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
-          />
-        </label>
       </div>
+
+      <label className="block space-y-1.5">
+        <span className="text-xs font-medium text-[var(--text-secondary)]">Distinguishing Marks</span>
+        <input
+          type="text"
+          maxLength={500}
+          value={distinguishingMarks}
+          onChange={(e) => setDistinguishingMarks(e.target.value)}
+          placeholder="e.g., enamel fox pin, cracked corner, silver crescent decal"
+          className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
+        />
+      </label>
 
       <label className="block space-y-1.5">
         <span className="text-xs font-medium text-[var(--text-secondary)]">Description *</span>

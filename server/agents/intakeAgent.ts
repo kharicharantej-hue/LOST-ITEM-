@@ -1,8 +1,8 @@
 import crypto from 'crypto';
 import { Type } from '@google/genai';
-import { AgentLogDoc, ExtractedAttributes, ItemCategory } from '../../shared/types.ts';
-import { createDoc } from '../firestoreRest.ts';
+import { ExtractedAttributes, ItemCategory } from '../../shared/types.ts';
 import { GEMINI_MODEL, getGeminiClient } from '../geminiClient.ts';
+import { mutateStore } from '../localStore.ts';
 
 const VALID_CATEGORIES: ItemCategory[] = [
   'phone',
@@ -150,25 +150,25 @@ export async function logIntakeAction(params: {
   category: ItemCategory;
   followUpPrompt: string;
   actorUid: string;
-  idToken: string;
   isSeeded?: boolean;
 }): Promise<void> {
   const logId = `log_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-  const log: Omit<AgentLogDoc, 'createdAt'> = {
-    id: logId,
-    agent: 'Intake',
-    action: `Logged ${params.type} ${params.category} report`,
-    summary: params.followUpPrompt
-      ? `Recorded "${params.title}" and requested follow-up detail for stronger matching.`
-      : `Extracted attributes and indexed "${params.title}" for automated matching.`,
-    caseId: '',
-    itemId: params.itemId,
-    actorUid: params.actorUid,
-    targetUid: '',
-    participantUids: [params.actorUid],
-    severity: params.followUpPrompt ? 'warning' : 'info',
-    isSeeded: Boolean(params.isSeeded),
-  };
-
-  await createDoc('agentLogs', logId, log as Record<string, unknown>, params.idToken, false);
+  await mutateStore((store) => {
+    store.agentLogs[logId] = {
+      id: logId,
+      agent: 'Intake',
+      action: `Logged ${params.type} ${params.category} report`,
+      summary: params.followUpPrompt
+        ? `Recorded "${params.title}" and requested follow-up detail for stronger matching.`
+        : `Extracted attributes and indexed "${params.title}" for automated matching.`,
+      caseId: '',
+      itemId: params.itemId,
+      actorUid: params.actorUid,
+      targetUid: '',
+      participantUids: [params.actorUid],
+      severity: params.followUpPrompt ? 'warning' : 'info',
+      isSeeded: Boolean(params.isSeeded),
+      createdAt: new Date().toISOString(),
+    };
+  });
 }

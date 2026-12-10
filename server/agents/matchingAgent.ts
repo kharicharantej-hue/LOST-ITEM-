@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import { Type } from '@google/genai';
 import {
-  AgentLogDoc,
   CaseDoc,
   HIGH_VALUE_CATEGORIES,
   ItemDoc,
@@ -9,8 +8,8 @@ import {
 } from '../../shared/types.ts';
 import { computeLocationProximity } from '../campusZones.ts';
 import { unsealSecret } from '../cryptoSeal.ts';
-import { commitWrites, runQuery } from '../firestoreRest.ts';
 import { GEMINI_MODEL, getGeminiClient } from '../geminiClient.ts';
+import { mutateStore, readStore } from '../localStore.ts';
 import { dispatchNotification } from './notificationAgent.ts';
 
 function tokenSimilarity(a: string, b: string): number {
@@ -38,7 +37,6 @@ function computeTimeProximity(lostIso: string, foundIso: string): number {
   const foundMs = Date.parse(foundIso);
   if (Number.isNaN(lostMs) || Number.isNaN(foundMs)) return 0.5;
   const diffHours = (foundMs - lostMs) / (1000 * 60 * 60);
-  // Found must be after Lost (with 30-min clock tolerance)
   if (diffHours < -0.5) return 0;
   const clamped = Math.max(0, diffHours);
   if (clamped >= 72) return 0;
@@ -58,7 +56,12 @@ function deterministicAppearanceAndDesc(lost: ItemDoc, found: ItemDoc) {
   const brandA = lost.brand.trim().toLowerCase();
   const brandB = found.brand.trim().toLowerCase();
   const brandScore =
-    !brandA || !brandB || brandA === 'generic' || brandB === 'generic' || brandA === 'unbranded' || brandB === 'unbranded'
+    !brandA ||
+    !brandB ||
+    brandA === 'generic' ||
+    brandB === 'generic' ||
+    brandA === 'unbranded' ||
+    brandB === 'unbranded'
       ? 0.65
       : brandA === brandB || brandA.includes(brandB) || brandB.includes(brandA)
       ? 1
@@ -69,7 +72,9 @@ function deterministicAppearanceAndDesc(lost: ItemDoc, found: ItemDoc) {
     `${found.distinguishingMarks} ${found.visibleText}`
   );
 
-  const appearance = Number((0.4 * colorScore + 0.3 * brandScore + 0.3 * Math.min(1, marksSim * 1.8)).toFixed(3));
+  const appearance = Number(
+    (0.4 * colorScore + 0.3 * brandScore + 0.3 * Math.min(1, marksSim * 1.8)).toFixed(3)
+  );
   const descSim = tokenSimilarity(
     `${lost.title} ${lost.description} ${lost.distinguishingMarks}`,
     `${found.title} ${found.description} ${found.distinguishingMarks}`
@@ -130,7 +135,10 @@ async function evaluateVisualAndTextMatch(
 
     const parsed = JSON.parse((response.text || '{}').trim());
     const appearance = Math.max(0, Math.min(1, Number(parsed.appearanceScore ?? fallback.appearance)));
-    const description = Math.max(0, Math.min(1, Number(parsed.descriptionScore ?? fallback.description)));
+    const description = Math.max(
+      0,
+      Math.min(1, Number(parsed.descriptionScore ?? fallback.description))
+    );
     return {
       appearance: Number(appearance.toFixed(3)),
       description: Number(description.toFixed(3)),
@@ -145,50 +153,39 @@ async function evaluateVisualAndTextMatch(
 export async function runMatchingForNewItem(params: {
   newItem: ItemDoc;
   actorUid: string;
-  idToken: string;
 }): Promise<CaseDoc | null> {
-  const { newItem, actorUid, idToken } = params;
+  const { newItem, actorUid } = params;
   const oppositeType = newItem.type === 'lost' ? 'found' : 'lost';
 
-  const openItems = await runQuery<ItemDoc>('items', idToken, [
-    { field: 'status', op: 'EQUAL', value: 'open' },
-  ]);
-
-  const candidates = openItems.filter(
-    (item) =>
-      item.id !== newItem.id &&
-      item.type === oppositeType &&
-      item.category === newItem.category
-  );
+  const storeSnapshot = readStore();
+  const candidates = Object.values(storeSnapshot.items)
+    .filter(
+      (it) =>
+        it.status === 'open' &&
+        it.type === oppositeType &&
+        it.category === newItem.category &&
+        it.id !== newItem.id
+    )
+    .slice(0, 100);
 
   if (candidates.length === 0) {
     const logId = `log_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    const log: Omit<AgentLogDoc, 'createdAt'> = {
-      id: logId,
-      agent: 'Matching',
-      action: 'Scanned open evidence pool',
-      summary: `No open ${oppositeType} ${newItem.category} candidates met the 0.55 match threshold yet.`,
-      caseId: '',
-      itemId: newItem.id,
-      actorUid,
-      targetUid: '',
-      participantUids: [actorUid],
-      severity: 'info',
-      isSeeded: false,
-    };
-    await commitWrites(
-      [
-        {
-          type: 'create',
-          collection: 'agentLogs',
-          docId: logId,
-          data: log as Record<string, unknown>,
-          setCreatedAt: true,
-          setUpdatedAt: false,
-        },
-      ],
-      idToken
-    );
+    await mutateStore((store) => {
+      store.agentLogs[logId] = {
+        id: logId,
+        agent: 'Matching',
+        action: 'Scanned open evidence pool',
+        summary: `No open ${oppositeType} ${newItem.category} candidates met the 0.55 match threshold yet.`,
+        caseId: '',
+        itemId: newItem.id,
+        actorUid,
+        targetUid: '',
+        participantUids: [actorUid],
+        severity: 'info',
+        isSeeded: false,
+        createdAt: new Date().toISOString(),
+      };
+    });
     return null;
   }
 
@@ -201,8 +198,10 @@ export async function runMatchingForNewItem(params: {
     const found = newItem.type === 'found' ? newItem : candidate;
 
     const timeProximity = computeTimeProximity(lost.occurredAt, found.occurredAt);
-    if (timeProximity === 0 && Date.parse(found.occurredAt) < Date.parse(lost.occurredAt) - 30 * 60 * 1000) {
-      // Found happened before Lost -> impossible pair
+    if (
+      timeProximity === 0 &&
+      Date.parse(found.occurredAt) < Date.parse(lost.occurredAt) - 30 * 60 * 1000
+    ) {
       continue;
     }
 
@@ -210,7 +209,9 @@ export async function runMatchingForNewItem(params: {
     const { appearance, description, reasoning } = await evaluateVisualAndTextMatch(lost, found);
 
     const total = Number(
-      (0.35 * appearance + 0.25 * description + 0.2 * timeProximity + 0.2 * locationProximity).toFixed(3)
+      (0.35 * appearance + 0.25 * description + 0.2 * timeProximity + 0.2 * locationProximity).toFixed(
+        3
+      )
     );
 
     if (total > bestScore) {
@@ -228,32 +229,22 @@ export async function runMatchingForNewItem(params: {
 
   if (!bestCandidate || !bestBreakdown || bestScore < 0.55) {
     const logId = `log_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    const log: Omit<AgentLogDoc, 'createdAt'> = {
-      id: logId,
-      agent: 'Matching',
-      action: 'Evaluated candidate pairs',
-      summary: `Checked ${candidates.length} open ${oppositeType} ${newItem.category} report(s); top score ${(bestScore * 100).toFixed(0)}% was below 55% threshold.`,
-      caseId: '',
-      itemId: newItem.id,
-      actorUid,
-      targetUid: '',
-      participantUids: [actorUid],
-      severity: 'info',
-      isSeeded: false,
-    };
-    await commitWrites(
-      [
-        {
-          type: 'create',
-          collection: 'agentLogs',
-          docId: logId,
-          data: log as Record<string, unknown>,
-          setCreatedAt: true,
-          setUpdatedAt: false,
-        },
-      ],
-      idToken
-    );
+    await mutateStore((store) => {
+      store.agentLogs[logId] = {
+        id: logId,
+        agent: 'Matching',
+        action: 'Evaluated candidate pairs',
+        summary: `Checked ${candidates.length} open ${oppositeType} ${newItem.category} report(s); top score ${(bestScore * 100).toFixed(0)}% was below 55% threshold.`,
+        caseId: '',
+        itemId: newItem.id,
+        actorUid,
+        targetUid: '',
+        participantUids: [actorUid],
+        severity: 'info',
+        isSeeded: false,
+        createdAt: new Date().toISOString(),
+      };
+    });
     return null;
   }
 
@@ -262,9 +253,10 @@ export async function runMatchingForNewItem(params: {
   const participantUids = Array.from(new Set([lostItem.reporterUid, foundItem.reporterUid]));
 
   const caseId = `case_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-  const matchedAt = new Date().toISOString();
+  const nowIso = new Date().toISOString();
+  const logId = `log_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 
-  const newCase: Omit<CaseDoc, 'createdAt' | 'updatedAt'> = {
+  const createdCase: CaseDoc = {
     id: caseId,
     lostItemId: lostItem.id,
     foundItemId: foundItem.id,
@@ -287,65 +279,47 @@ export async function runMatchingForNewItem(params: {
     pickupPoint: '',
     pickupCode: '',
     qrCodeDataUrl: '',
-    matchedAt,
+    matchedAt: nowIso,
     closedAt: '',
     isSeeded: false,
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
 
-  const logId = `log_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-  const log: Omit<AgentLogDoc, 'createdAt'> = {
-    id: logId,
-    agent: 'Matching',
-    action: `Linked match (${Math.round(bestScore * 100)}%)`,
-    summary: `Paired "${lostItem.title}" with "${foundItem.title}" across ${lostItem.zone} / ${foundItem.zone}.`,
-    caseId,
-    itemId: newItem.id,
-    actorUid,
-    targetUid: bestCandidate.reporterUid,
-    participantUids,
-    severity: 'success',
-    isSeeded: false,
-  };
+  await mutateStore((store) => {
+    store.cases[caseId] = createdCase;
+    if (store.items[lostItem.id]) {
+      store.items[lostItem.id] = {
+        ...store.items[lostItem.id],
+        status: 'matched',
+        participantUids,
+        updatedAt: nowIso,
+      };
+    }
+    if (store.items[foundItem.id]) {
+      store.items[foundItem.id] = {
+        ...store.items[foundItem.id],
+        status: 'matched',
+        participantUids,
+        updatedAt: nowIso,
+      };
+    }
+    store.agentLogs[logId] = {
+      id: logId,
+      agent: 'Matching',
+      action: `Linked match (${Math.round(bestScore * 100)}%)`,
+      summary: `Paired "${lostItem.title}" with "${foundItem.title}" across ${lostItem.zone} / ${foundItem.zone}.`,
+      caseId,
+      itemId: newItem.id,
+      actorUid,
+      targetUid: bestCandidate.reporterUid,
+      participantUids,
+      severity: 'success',
+      isSeeded: false,
+      createdAt: nowIso,
+    };
+  });
 
-  await commitWrites(
-    [
-      {
-        type: 'create',
-        collection: 'cases',
-        docId: caseId,
-        data: newCase as Record<string, unknown>,
-        setCreatedAt: true,
-        setUpdatedAt: true,
-      },
-      {
-        type: 'update',
-        collection: 'items',
-        docId: lostItem.id,
-        data: { status: 'matched', participantUids },
-        updateMask: ['status', 'participantUids'],
-        setUpdatedAt: true,
-      },
-      {
-        type: 'update',
-        collection: 'items',
-        docId: foundItem.id,
-        data: { status: 'matched', participantUids },
-        updateMask: ['status', 'participantUids'],
-        setUpdatedAt: true,
-      },
-      {
-        type: 'create',
-        collection: 'agentLogs',
-        docId: logId,
-        data: log as Record<string, unknown>,
-        setCreatedAt: true,
-        setUpdatedAt: false,
-      },
-    ],
-    idToken
-  );
-
-  // Notify lost item owner & found item reporter
   await dispatchNotification({
     userId: lostItem.reporterUid,
     createdByUid: actorUid,
@@ -354,7 +328,6 @@ export async function runMatchingForNewItem(params: {
     title: `Potential match found (${Math.round(bestScore * 100)}% confidence)`,
     message: `A found ${foundItem.category} near ${foundItem.zone} matched your "${lostItem.title}". Complete 3 ownership questions to verify.`,
     participantUids,
-    idToken,
   });
 
   if (foundItem.reporterUid !== lostItem.reporterUid) {
@@ -366,9 +339,8 @@ export async function runMatchingForNewItem(params: {
       title: `Owner lead matched for "${foundItem.title}"`,
       message: `A campus user reported a matching lost ${lostItem.category}. Ownership verification is pending.`,
       participantUids,
-      idToken,
     });
   }
 
-  return newCase;
+  return createdCase;
 }

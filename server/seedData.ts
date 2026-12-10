@@ -1,7 +1,8 @@
 import QRCode from 'qrcode';
 import { AgentLogDoc, CaseDoc, ItemDoc, NotificationDoc } from '../shared/types.ts';
-import { makeBlurredSvgFallback, sealSecret } from './cryptoSeal.ts';
-import { commitWrites, runQuery } from './firestoreRest.ts';
+import { makeBlurredSvgFallback, sealSecret, unsealSecret } from './cryptoSeal.ts';
+import { DEMO_PERSONAS } from './demoAuth.ts';
+import { mutateStore, readStore } from './localStore.ts';
 
 const SEED_IMAGES = {
   phone: '/src/assets/images/evidence_blue_phone_1796881906426.jpg',
@@ -12,33 +13,77 @@ const SEED_IMAGES = {
   bag: '/src/assets/images/evidence_canvas_bag_1796881905348.jpg',
 };
 
+const SEEDED_NOTES: Record<string, string> = {
+  item_found_phone_01:
+    'Lock screen shows a golden retriever puppy wearing a red bandana; battery was at 18%.',
+  item_found_wallet_02:
+    'Contains campus transit card ending in 4821, a Beanery coffee punch card with 4 stamps, and a small concert polaroid.',
+  item_found_laptop_03:
+    'Login screen username reads mira.chen and wallpaper shows a Mars rover wheel CAD blueprint.',
+  item_found_bottle_04:
+    'Initials J.K. written in silver sharpie on the underside of the bottle and a purple paracord handle loop.',
+  item_found_bag_05:
+    'Inside front pocket contains a blue Moleskine sketchbook and a fountain pen with green ink.',
+  item_found_glasses_06:
+    'Microfiber cleaning cloth inside the sleeve has a botanical fern print.',
+};
+
+const SEEDED_PHOTOS: Record<string, string> = {
+  item_lost_phone_01: SEED_IMAGES.phone,
+  item_found_phone_01: SEED_IMAGES.phone,
+  item_lost_wallet_02: SEED_IMAGES.wallet,
+  item_found_wallet_02: SEED_IMAGES.wallet,
+  item_lost_laptop_03: SEED_IMAGES.laptop,
+  item_found_laptop_03: SEED_IMAGES.laptop,
+  item_lost_bottle_04: SEED_IMAGES.bottle,
+  item_found_bottle_04: SEED_IMAGES.bottle,
+  item_lost_keys_05: SEED_IMAGES.keys,
+  item_found_bag_05: SEED_IMAGES.bag,
+};
+
 function hoursAgoIso(hours: number): string {
   return new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
 }
 
-export async function resetDemoSeed(staffUid: string, staffEmail: string, idToken: string) {
-  // 1. Delete existing seeded docs (or all docs when staff clicks Reset Demo)
-  const [items, cases, logs, notifs] = await Promise.all([
-    runQuery<ItemDoc>('items', idToken, [], 250),
-    runQuery<CaseDoc>('cases', idToken, [], 250),
-    runQuery<AgentLogDoc>('agentLogs', idToken, [], 250),
-    runQuery<NotificationDoc>('notifications', idToken, [], 250),
-  ]);
-
-  const deleteWrites: Parameters<typeof commitWrites>[0] = [
-    ...items.map((d) => ({ type: 'delete' as const, collection: 'items', docId: d.id })),
-    ...cases.map((d) => ({ type: 'delete' as const, collection: 'cases', docId: d.id })),
-    ...logs.map((d) => ({ type: 'delete' as const, collection: 'agentLogs', docId: d.id })),
-    ...notifs.map((d) => ({ type: 'delete' as const, collection: 'notifications', docId: d.id })),
-  ];
-
-  if (deleteWrites.length > 0) {
-    await commitWrites(deleteWrites, idToken);
+/**
+ * Re-seals seeded notes/photos if the server restarted with a fresh ephemeral in-memory key.
+ */
+export async function ensureSeededSecretsReadable(): Promise<void> {
+  const store = readStore();
+  let needsReseal = false;
+  for (const [id, note] of Object.entries(SEEDED_NOTES)) {
+    const it = store.items[id];
+    if (it && it.isSeeded && !unsealSecret(it.sealedNote)) {
+      needsReseal = true;
+      break;
+    }
   }
+  if (!needsReseal) return;
 
-  // 2. Build 6 Lost & 6 Found items (3 strong pairs, 1 weak pair, 2 unmatched lost, 2 unmatched found)
-  const seededItems: Array<Omit<ItemDoc, 'createdAt' | 'updatedAt'>> = [
-    // --- Strong Pair 1: Phone ---
+  await mutateStore((s) => {
+    for (const [id, note] of Object.entries(SEEDED_NOTES)) {
+      if (s.items[id]?.isSeeded) {
+        s.items[id].sealedNote = sealSecret(note);
+      }
+    }
+    for (const [id, photo] of Object.entries(SEEDED_PHOTOS)) {
+      if (s.items[id]?.isSeeded) {
+        s.items[id].sealedPhoto = sealSecret(photo);
+      }
+    }
+  });
+}
+
+export async function resetDemoSeed(staffUid?: string, staffEmail?: string) {
+  const staff = DEMO_PERSONAS.staff;
+  const claimant = DEMO_PERSONAS.claimant;
+  const finder = DEMO_PERSONAS.finder;
+
+  const activeStaffUid = staffUid || staff.uid;
+  const activeStaffEmail = staffEmail || staff.email;
+  const nowIso = new Date().toISOString();
+
+  const seededItems: ItemDoc[] = [
     {
       id: 'item_lost_phone_01',
       type: 'lost',
@@ -52,14 +97,16 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       zone: 'Science Library',
       occurredAt: hoursAgoIso(18),
       status: 'matched',
-      reporterUid: staffUid,
-      reporterName: 'Maya Lin',
-      participantUids: [staffUid],
+      reporterUid: claimant.uid,
+      reporterName: claimant.displayName,
+      participantUids: [claimant.uid, finder.uid, activeStaffUid],
       blurredPhoto: SEED_IMAGES.phone,
       sealedPhoto: sealSecret(SEED_IMAGES.phone),
       sealedNote: '',
       followUpPrompt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(18),
+      updatedAt: nowIso,
     },
     {
       id: 'item_found_phone_01',
@@ -74,17 +121,17 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       zone: 'Science Library',
       occurredAt: hoursAgoIso(16),
       status: 'matched',
-      reporterUid: staffUid,
-      reporterName: 'Library Desk',
-      participantUids: [staffUid],
+      reporterUid: finder.uid,
+      reporterName: finder.displayName,
+      participantUids: [claimant.uid, finder.uid, activeStaffUid],
       blurredPhoto: makeBlurredSvgFallback('Blue Smartphone · Science Library', '#2E5B9A'),
       sealedPhoto: sealSecret(SEED_IMAGES.phone),
-      sealedNote: sealSecret('Lock screen shows a golden retriever puppy wearing a red bandana; battery was at 18%.'),
+      sealedNote: sealSecret(SEEDED_NOTES.item_found_phone_01),
       followUpPrompt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(16),
+      updatedAt: nowIso,
     },
-
-    // --- Strong Pair 2: Wallet ---
     {
       id: 'item_lost_wallet_02',
       type: 'lost',
@@ -98,14 +145,16 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       zone: 'Student Union',
       occurredAt: hoursAgoIso(28),
       status: 'matched',
-      reporterUid: staffUid,
-      reporterName: 'Devon Ortiz',
-      participantUids: [staffUid],
+      reporterUid: claimant.uid,
+      reporterName: claimant.displayName,
+      participantUids: [claimant.uid, activeStaffUid],
       blurredPhoto: SEED_IMAGES.wallet,
       sealedPhoto: sealSecret(SEED_IMAGES.wallet),
       sealedNote: '',
       followUpPrompt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(28),
+      updatedAt: nowIso,
     },
     {
       id: 'item_found_wallet_02',
@@ -120,17 +169,17 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       zone: 'Student Union',
       occurredAt: hoursAgoIso(26),
       status: 'matched',
-      reporterUid: staffUid,
+      reporterUid: activeStaffUid,
       reporterName: 'Union Staff',
-      participantUids: [staffUid],
+      participantUids: [claimant.uid, activeStaffUid],
       blurredPhoto: makeBlurredSvgFallback('Leather Wallet · Student Union', '#7A4B2A'),
       sealedPhoto: sealSecret(SEED_IMAGES.wallet),
-      sealedNote: sealSecret('Contains campus transit card ending in 4821, a Beanery coffee punch card with 4 stamps, and a small concert polaroid.'),
+      sealedNote: sealSecret(SEEDED_NOTES.item_found_wallet_02),
       followUpPrompt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(26),
+      updatedAt: nowIso,
     },
-
-    // --- Strong Pair 3: Laptop ---
     {
       id: 'item_lost_laptop_03',
       type: 'lost',
@@ -144,14 +193,16 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       zone: 'Engineering Hall',
       occurredAt: hoursAgoIso(9),
       status: 'matched',
-      reporterUid: staffUid,
+      reporterUid: claimant.uid,
       reporterName: 'Mira Chen',
-      participantUids: [staffUid],
+      participantUids: [claimant.uid, finder.uid, activeStaffUid],
       blurredPhoto: SEED_IMAGES.laptop,
       sealedPhoto: sealSecret(SEED_IMAGES.laptop),
       sealedNote: '',
       followUpPrompt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(9),
+      updatedAt: nowIso,
     },
     {
       id: 'item_found_laptop_03',
@@ -166,17 +217,17 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       zone: 'Engineering Hall',
       occurredAt: hoursAgoIso(8),
       status: 'matched',
-      reporterUid: staffUid,
+      reporterUid: finder.uid,
       reporterName: 'Lab Proctor',
-      participantUids: [staffUid],
+      participantUids: [claimant.uid, finder.uid, activeStaffUid],
       blurredPhoto: makeBlurredSvgFallback('13" Laptop · Engineering Hall', '#3D4250'),
       sealedPhoto: sealSecret(SEED_IMAGES.laptop),
-      sealedNote: sealSecret('Login screen username reads mira.chen and wallpaper shows a Mars rover wheel CAD blueprint.'),
+      sealedNote: sealSecret(SEEDED_NOTES.item_found_laptop_03),
       followUpPrompt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(8),
+      updatedAt: nowIso,
     },
-
-    // --- Weak Pair 4: Water Bottle (different zone + wider time gap -> ~0.62) ---
     {
       id: 'item_lost_bottle_04',
       type: 'lost',
@@ -190,14 +241,16 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       zone: 'Athletic Center',
       occurredAt: hoursAgoIso(46),
       status: 'matched',
-      reporterUid: staffUid,
+      reporterUid: claimant.uid,
       reporterName: 'Jordan Kim',
-      participantUids: [staffUid],
+      participantUids: [claimant.uid, activeStaffUid],
       blurredPhoto: SEED_IMAGES.bottle,
       sealedPhoto: sealSecret(SEED_IMAGES.bottle),
       sealedNote: '',
       followUpPrompt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(46),
+      updatedAt: nowIso,
     },
     {
       id: 'item_found_bottle_04',
@@ -212,17 +265,17 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       zone: 'Science Library',
       occurredAt: hoursAgoIso(6),
       status: 'matched',
-      reporterUid: staffUid,
+      reporterUid: activeStaffUid,
       reporterName: 'Grounds Crew',
-      participantUids: [staffUid],
+      participantUids: [claimant.uid, activeStaffUid],
       blurredPhoto: makeBlurredSvgFallback('Green Bottle · Science Library', '#4E6B53'),
       sealedPhoto: sealSecret(SEED_IMAGES.bottle),
-      sealedNote: sealSecret('Initials J.K. written in silver sharpie on the underside of the bottle and a purple paracord handle loop.'),
+      sealedNote: sealSecret(SEEDED_NOTES.item_found_bottle_04),
       followUpPrompt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(6),
+      updatedAt: nowIso,
     },
-
-    // --- Unmatched Lost 5 & 6 ---
     {
       id: 'item_lost_keys_05',
       type: 'lost',
@@ -236,14 +289,16 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       zone: 'Arts Quad',
       occurredAt: hoursAgoIso(12),
       status: 'open',
-      reporterUid: staffUid,
-      reporterName: 'Sam Patel',
-      participantUids: [staffUid],
+      reporterUid: claimant.uid,
+      reporterName: claimant.displayName,
+      participantUids: [claimant.uid, activeStaffUid],
       blurredPhoto: SEED_IMAGES.keys,
       sealedPhoto: sealSecret(SEED_IMAGES.keys),
       sealedNote: '',
       followUpPrompt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(12),
+      updatedAt: nowIso,
     },
     {
       id: 'item_lost_headphones_06',
@@ -258,17 +313,17 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       zone: 'Dining Commons',
       occurredAt: hoursAgoIso(5),
       status: 'open',
-      reporterUid: staffUid,
+      reporterUid: claimant.uid,
       reporterName: 'Elena Vance',
-      participantUids: [staffUid],
+      participantUids: [claimant.uid, activeStaffUid],
       blurredPhoto: '',
       sealedPhoto: '',
       sealedNote: '',
       followUpPrompt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(5),
+      updatedAt: nowIso,
     },
-
-    // --- Unmatched Found 5 & 6 ---
     {
       id: 'item_found_bag_05',
       type: 'found',
@@ -282,14 +337,16 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       zone: 'North Bus Stop',
       occurredAt: hoursAgoIso(4),
       status: 'open',
-      reporterUid: staffUid,
-      reporterName: 'Transit Officer',
-      participantUids: [staffUid],
+      reporterUid: finder.uid,
+      reporterName: finder.displayName,
+      participantUids: [finder.uid, activeStaffUid],
       blurredPhoto: makeBlurredSvgFallback('Canvas Messenger Bag · North Bus Stop', '#4A553B'),
       sealedPhoto: sealSecret(SEED_IMAGES.bag),
-      sealedNote: sealSecret('Inside front pocket contains a blue Moleskine sketchbook and a fountain pen with green ink.'),
+      sealedNote: sealSecret(SEEDED_NOTES.item_found_bag_05),
       followUpPrompt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(4),
+      updatedAt: nowIso,
     },
     {
       id: 'item_found_glasses_06',
@@ -304,18 +361,19 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       zone: 'Humanities Auditorium',
       occurredAt: hoursAgoIso(14),
       status: 'open',
-      reporterUid: staffUid,
+      reporterUid: finder.uid,
       reporterName: 'Auditorium Usher',
-      participantUids: [staffUid],
+      participantUids: [finder.uid, activeStaffUid],
       blurredPhoto: makeBlurredSvgFallback('Tortoiseshell Glasses · Humanities', '#6E4C32'),
       sealedPhoto: '',
-      sealedNote: sealSecret('Microfiber cleaning cloth inside the sleeve has a botanical fern print.'),
+      sealedNote: sealSecret(SEEDED_NOTES.item_found_glasses_06),
       followUpPrompt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(14),
+      updatedAt: nowIso,
     },
   ];
 
-  // Generate QR for pre-verified handover_ready laptop case so Handover screen can be inspected immediately too
   const laptopQr = await QRCode.toDataURL(
     JSON.stringify({
       caseId: 'case_seed_laptop',
@@ -325,14 +383,14 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
     { width: 220, margin: 2, color: { dark: '#0E0B1F', light: '#F7F3EE' } }
   );
 
-  const seededCases: Array<Omit<CaseDoc, 'createdAt' | 'updatedAt'>> = [
+  const seededCases: CaseDoc[] = [
     {
       id: 'case_seed_phone',
       lostItemId: 'item_lost_phone_01',
       foundItemId: 'item_found_phone_01',
-      lostUserId: staffUid,
-      foundUserId: staffUid,
-      participantUids: [staffUid],
+      lostUserId: claimant.uid,
+      foundUserId: finder.uid,
+      participantUids: [claimant.uid, finder.uid, activeStaffUid],
       category: 'phone',
       status: 'matched',
       matchScore: 0.93,
@@ -358,14 +416,16 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       matchedAt: hoursAgoIso(15),
       closedAt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(15),
+      updatedAt: nowIso,
     },
     {
       id: 'case_seed_wallet',
       lostItemId: 'item_lost_wallet_02',
       foundItemId: 'item_found_wallet_02',
-      lostUserId: staffUid,
-      foundUserId: staffUid,
-      participantUids: [staffUid],
+      lostUserId: claimant.uid,
+      foundUserId: activeStaffUid,
+      participantUids: [claimant.uid, activeStaffUid],
       category: 'wallet',
       status: 'flagged',
       matchScore: 0.91,
@@ -395,14 +455,16 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       matchedAt: hoursAgoIso(25),
       closedAt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(25),
+      updatedAt: nowIso,
     },
     {
       id: 'case_seed_laptop',
       lostItemId: 'item_lost_laptop_03',
       foundItemId: 'item_found_laptop_03',
-      lostUserId: staffUid,
-      foundUserId: staffUid,
-      participantUids: [staffUid],
+      lostUserId: claimant.uid,
+      foundUserId: finder.uid,
+      participantUids: [claimant.uid, finder.uid, activeStaffUid],
       category: 'laptop',
       status: 'handover_ready',
       matchScore: 0.94,
@@ -436,14 +498,16 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       matchedAt: hoursAgoIso(7),
       closedAt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(7),
+      updatedAt: nowIso,
     },
     {
       id: 'case_seed_bottle',
       lostItemId: 'item_lost_bottle_04',
       foundItemId: 'item_found_bottle_04',
-      lostUserId: staffUid,
-      foundUserId: staffUid,
-      participantUids: [staffUid],
+      lostUserId: claimant.uid,
+      foundUserId: activeStaffUid,
+      participantUids: [claimant.uid, activeStaffUid],
       category: 'bottle',
       status: 'matched',
       matchScore: 0.62,
@@ -469,10 +533,12 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       matchedAt: hoursAgoIso(5),
       closedAt: '',
       isSeeded: true,
+      createdAt: hoursAgoIso(5),
+      updatedAt: nowIso,
     },
   ];
 
-  const seededLogs: Array<Omit<AgentLogDoc, 'createdAt'>> = [
+  const seededLogs: AgentLogDoc[] = [
     {
       id: 'log_seed_01',
       agent: 'Intake',
@@ -480,11 +546,12 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       summary: 'Extracted color=blue, brand=Apple, mark="silver crescent sticker" from Science Library smartphone photo.',
       caseId: 'case_seed_phone',
       itemId: 'item_found_phone_01',
-      actorUid: staffUid,
+      actorUid: finder.uid,
       targetUid: '',
-      participantUids: [staffUid],
+      participantUids: [claimant.uid, finder.uid, activeStaffUid],
       severity: 'info',
       isSeeded: true,
+      createdAt: hoursAgoIso(16),
     },
     {
       id: 'log_seed_02',
@@ -493,24 +560,26 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       summary: 'Paired "Midnight Blue iPhone 15 Pro" with "Dark Blue Apple Smartphone" in Science Library.',
       caseId: 'case_seed_phone',
       itemId: 'item_lost_phone_01',
-      actorUid: staffUid,
-      targetUid: staffUid,
-      participantUids: [staffUid],
+      actorUid: activeStaffUid,
+      targetUid: claimant.uid,
+      participantUids: [claimant.uid, finder.uid, activeStaffUid],
       severity: 'success',
       isSeeded: true,
+      createdAt: hoursAgoIso(15),
     },
     {
       id: 'log_seed_03',
       agent: 'Verification',
       action: 'Flagged wallet claim for review',
-      summary: 'Claimant missed keepsake & café details on Cognac Leather Wallet; routed to Staff Dashboard.',
+      summary: 'Claimant missed keepsake & café details on Cognac Leather Wallet; routed to Staff Desk.',
       caseId: 'case_seed_wallet',
       itemId: 'item_found_wallet_02',
-      actorUid: staffUid,
-      targetUid: staffUid,
-      participantUids: [staffUid],
+      actorUid: claimant.uid,
+      targetUid: activeStaffUid,
+      participantUids: [claimant.uid, activeStaffUid],
       severity: 'warning',
       isSeeded: true,
+      createdAt: hoursAgoIso(11),
     },
     {
       id: 'log_seed_04',
@@ -519,90 +588,94 @@ export async function resetDemoSeed(staffUid: string, staffEmail: string, idToke
       summary: 'Issued LFD-4M8R at Engineering Commons Security Booth for MacBook Air (awaiting staff sign-off).',
       caseId: 'case_seed_laptop',
       itemId: 'item_found_laptop_03',
-      actorUid: staffUid,
-      targetUid: staffUid,
-      participantUids: [staffUid],
+      actorUid: activeStaffUid,
+      targetUid: claimant.uid,
+      participantUids: [claimant.uid, finder.uid, activeStaffUid],
       severity: 'success',
       isSeeded: true,
+      createdAt: hoursAgoIso(7),
     },
     {
       id: 'log_seed_05',
       agent: 'Notification',
       action: 'Queued match alert email',
-      summary: `Dispatched verification prompt to ${staffEmail} for Science Library iPhone match.`,
+      summary: `Dispatched verification prompt to ${claimant.email} and ${activeStaffEmail} for Science Library iPhone match.`,
       caseId: 'case_seed_phone',
       itemId: '',
-      actorUid: staffUid,
-      targetUid: staffUid,
-      participantUids: [staffUid],
+      actorUid: activeStaffUid,
+      targetUid: claimant.uid,
+      participantUids: [claimant.uid, activeStaffUid],
       severity: 'info',
       isSeeded: true,
+      createdAt: hoursAgoIso(14),
     },
   ];
 
-  const seededNotifs: Array<Omit<NotificationDoc, 'createdAt'>> = [
+  const seededNotifs: NotificationDoc[] = [
     {
       id: 'notif_seed_01',
-      userId: staffUid,
-      createdByUid: staffUid,
+      userId: claimant.uid,
+      createdByUid: activeStaffUid,
       caseId: 'case_seed_phone',
       type: 'match_found',
       title: '93% match found — Midnight Blue iPhone 15 Pro',
       message: 'A matching phone was logged at Science Library. Complete 3 ownership questions to verify.',
-      recipientEmail: staffEmail,
+      recipientEmail: claimant.email,
       read: false,
       isSeeded: true,
+      createdAt: hoursAgoIso(15),
     },
     {
       id: 'notif_seed_02',
-      userId: staffUid,
-      createdByUid: staffUid,
+      userId: activeStaffUid,
+      createdByUid: activeStaffUid,
       caseId: 'case_seed_laptop',
       type: 'handover_ready',
       title: 'Handover ready (LFD-4M8R) — Staff approval pending',
       message: 'MacBook Air claim passed verification. Campus staff sign-off unlocks final closure.',
-      recipientEmail: staffEmail,
+      recipientEmail: activeStaffEmail,
       read: false,
       isSeeded: true,
+      createdAt: hoursAgoIso(7),
+    },
+    {
+      id: 'notif_seed_03',
+      userId: claimant.uid,
+      createdByUid: activeStaffUid,
+      caseId: 'case_seed_laptop',
+      type: 'verified',
+      title: 'Ownership verified — pickup code LFD-4M8R',
+      message: 'Your MacBook Air verification passed. Present your QR pass at Engineering Commons Security Booth.',
+      recipientEmail: claimant.email,
+      read: false,
+      isSeeded: true,
+      createdAt: hoursAgoIso(7),
     },
   ];
 
-  const createWrites: Parameters<typeof commitWrites>[0] = [
-    ...seededItems.map((d) => ({
-      type: 'create' as const,
-      collection: 'items',
-      docId: d.id,
-      data: d as Record<string, unknown>,
-      setCreatedAt: true,
-      setUpdatedAt: true,
-    })),
-    ...seededCases.map((d) => ({
-      type: 'create' as const,
-      collection: 'cases',
-      docId: d.id,
-      data: d as Record<string, unknown>,
-      setCreatedAt: true,
-      setUpdatedAt: true,
-    })),
-    ...seededLogs.map((d) => ({
-      type: 'create' as const,
-      collection: 'agentLogs',
-      docId: d.id,
-      data: d as Record<string, unknown>,
-      setCreatedAt: true,
-      setUpdatedAt: false,
-    })),
-    ...seededNotifs.map((d) => ({
-      type: 'create' as const,
-      collection: 'notifications',
-      docId: d.id,
-      data: d as Record<string, unknown>,
-      setCreatedAt: true,
-      setUpdatedAt: false,
-    })),
-  ];
+  await mutateStore((store) => {
+    // Ensure all demo personas exist cleanly in user table
+    for (const p of Object.values(DEMO_PERSONAS)) {
+      if (!store.users[p.uid]) {
+        store.users[p.uid] = {
+          uid: p.uid,
+          email: p.email,
+          displayName: p.displayName,
+          photoURL: '',
+          role: p.role,
+          failedClaimCount: 0,
+          flaggedUser: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+      }
+    }
 
-  await commitWrites(createWrites, idToken);
+    store.items = Object.fromEntries(seededItems.map((it) => [it.id, it]));
+    store.cases = Object.fromEntries(seededCases.map((c) => [c.id, c]));
+    store.agentLogs = Object.fromEntries(seededLogs.map((l) => [l.id, l]));
+    store.notifications = Object.fromEntries(seededNotifs.map((n) => [n.id, n]));
+  });
 
   return {
     items: seededItems.length,

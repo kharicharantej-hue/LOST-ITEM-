@@ -1,14 +1,11 @@
 import 'dotenv/config';
 import crypto from 'crypto';
-import fs from 'fs';
 import path from 'path';
 import express, { NextFunction, Request, Response } from 'express';
 import {
-  AgentLogDoc,
   CaseDoc,
   ItemCategory,
   ItemDoc,
-  NotificationDoc,
   StatsResponse,
   UserProfile,
 } from './shared/types.ts';
@@ -22,10 +19,31 @@ import { runMatchingForNewItem } from './server/agents/matchingAgent.ts';
 import { dispatchNotification, sendStuckCaseReminders } from './server/agents/notificationAgent.ts';
 import { judgeVerificationAnswers, startVerificationCase } from './server/agents/verificationAgent.ts';
 import { makeBlurredSvgFallback, sealSecret } from './server/cryptoSeal.ts';
-import { VerifiedCaller, verifyBearerToken } from './server/firebaseAuth.ts';
-import { commitWrites, getDoc, runQuery, updateDoc } from './server/firestoreRest.ts';
+import {
+  createDemoSessionToken,
+  DEMO_PERSONAS,
+  revokeDemoToken,
+  VerifiedSession,
+  verifyDemoBearerToken,
+} from './server/demoAuth.ts';
+import {
+  getCaseById,
+  getItemById,
+  getUserByUid,
+  insertItem,
+  listAllUsers,
+  listCasesForViewer,
+  listItemsForViewer,
+  listLogsForViewer,
+  listNotificationsForUser,
+  markNotificationRead,
+  mutateStore,
+  readStore,
+  unflagUser,
+  upsertUserProfile,
+} from './server/localStore.ts';
 import { sanitizeCaseForViewer, sanitizeItemForViewer } from './server/privacy.ts';
-import { resetDemoSeed } from './server/seedData.ts';
+import { ensureSeededSecretsReadable, resetDemoSeed } from './server/seedData.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const VALID_CATEGORIES = new Set<ItemCategory>([
@@ -40,109 +58,46 @@ const VALID_CATEGORIES = new Set<ItemCategory>([
   'other',
 ]);
 
-const DEFAULT_STAFF_EMAILS = ['kharicharantej@gmail.com'];
-
-function getConfiguredStaffEmails(): Set<string> {
-  const extra = (process.env.STAFF_EMAILS || '')
-    .split(',')
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
-  return new Set([...DEFAULT_STAFF_EMAILS.map((e) => e.toLowerCase()), ...extra]);
-}
-
 function isValidDocId(id: string): boolean {
   return typeof id === 'string' && id.length >= 1 && id.length <= 128 && /^[a-zA-Z0-9_\-]+$/.test(id);
 }
 
-interface AuthedRequest extends Request {
-  caller?: VerifiedCaller;
-  userProfile?: UserProfile;
+function getSafeErrorStatus(err: unknown): number {
+  const status = (err as { status?: number })?.status;
+  return typeof status === 'number' && status >= 400 && status < 600 ? status : 500;
 }
 
-async function ensureUserProfile(caller: VerifiedCaller): Promise<{
-  profile: UserProfile;
-  justBootstrappedFirstStaff: boolean;
-}> {
-  const existing = await getDoc<UserProfile>('users', caller.uid, caller.idToken);
-  if (existing) {
-    // Sync role if email is in configured staff list
-    const staffEmails = getConfiguredStaffEmails();
-    if (caller.emailVerified && staffEmails.has(caller.email.toLowerCase()) && existing.role !== 'staff') {
-      await updateDoc('users', caller.uid, { role: 'staff' }, caller.idToken);
-      return { profile: { ...existing, role: 'staff' }, justBootstrappedFirstStaff: false };
-    }
-    return { profile: existing, justBootstrappedFirstStaff: false };
+function getSafeErrorMessage(err: unknown, fallback: string): string {
+  const status = getSafeErrorStatus(err);
+  const msg = err instanceof Error ? err.message : '';
+  if (status >= 400 && status < 500 && msg) {
+    return msg;
   }
+  return fallback;
+}
 
-  const bootstrapDoc = await getDoc<{ firstStaffUid: string }>('system', 'bootstrap', caller.idToken);
-  const staffEmails = getConfiguredStaffEmails();
-  const isStaffEmail = caller.emailVerified && staffEmails.has(caller.email.toLowerCase());
-  const isFirstUser = !bootstrapDoc;
-  const role: 'user' | 'staff' = isFirstUser || isStaffEmail ? 'staff' : 'user';
-
-  const newProfile: Omit<UserProfile, 'createdAt' | 'updatedAt'> = {
-    uid: caller.uid,
-    email: caller.email.slice(0, 254),
-    displayName: caller.name.slice(0, 120),
-    photoURL: caller.picture.slice(0, 1024),
-    role,
-    failedClaimCount: 0,
-    flaggedUser: false,
-  };
-
-  const writes: Parameters<typeof commitWrites>[0] = [
-    {
-      type: 'create',
-      collection: 'users',
-      docId: caller.uid,
-      data: newProfile as Record<string, unknown>,
-      setCreatedAt: true,
-      setUpdatedAt: true,
-    },
-  ];
-
-  if (isFirstUser) {
-    writes.push({
-      type: 'create',
-      collection: 'system',
-      docId: 'bootstrap',
-      data: { firstStaffUid: caller.uid },
-      setCreatedAt: true,
-      setUpdatedAt: false,
-    });
-  }
-
-  await commitWrites(writes, caller.idToken);
-
-  return {
-    profile: newProfile,
-    justBootstrappedFirstStaff: isFirstUser,
-  };
+interface AuthedRequest extends Request {
+  session?: VerifiedSession;
+  userProfile?: UserProfile;
 }
 
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   try {
-    const caller = await verifyBearerToken(req.headers.authorization);
-    if (!caller.emailVerified) {
-      res.status(403).json({ error: 'Verified Google email required.' });
+    const session = verifyDemoBearerToken(req.headers.authorization);
+    const profile = getUserByUid(session.uid);
+    if (!profile) {
+      res.status(401).json({ error: 'UNAUTHENTICATED: Demo profile not found. Please sign in.' });
       return;
     }
-    req.caller = caller;
-    const { profile, justBootstrappedFirstStaff } = await ensureUserProfile(caller);
+    await ensureSeededSecretsReadable();
+    req.session = session;
     req.userProfile = profile;
-
-    // Seed initial demo dataset once when first staff user initializes an empty board
-    if (justBootstrappedFirstStaff) {
-      const existingItems = await runQuery<ItemDoc>('items', caller.idToken, [], 1);
-      if (existingItems.length === 0) {
-        await resetDemoSeed(profile.uid, profile.email, caller.idToken);
-      }
-    }
-
     next();
-  } catch (err: any) {
-    const status = err?.status || (String(err?.message).startsWith('UNAUTHENTICATED') ? 401 : 401);
-    res.status(status).json({ error: err?.message || 'Unauthorized' });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Unauthorized';
+    const status = message.startsWith('UNAUTHENTICATED') ? 401 : getSafeErrorStatus(err);
+    const finalStatus = status === 500 ? 401 : status;
+    res.status(finalStatus).json({ error: finalStatus === 401 ? message : 'Authentication failed.' });
   }
 }
 
@@ -154,27 +109,84 @@ function requireStaff(req: AuthedRequest, res: Response, next: NextFunction) {
   next();
 }
 
-async function loadCasesForViewer(
-  caller: VerifiedCaller,
-  profile: UserProfile
-): Promise<CaseDoc[]> {
-  if (profile.role === 'staff') {
-    return runQuery<CaseDoc>('cases', caller.idToken, [], 150);
-  }
-  return runQuery<CaseDoc>(
-    'cases',
-    caller.idToken,
-    [{ field: 'participantUids', op: 'ARRAY_CONTAINS', value: caller.uid }],
-    100
-  );
-}
-
 async function startServer() {
   const app = express();
   app.set('trust proxy', true);
   app.use(express.json({ limit: '6mb' }));
 
+  // Ensure demo dataset is initialized on first startup
+  const initialStore = readStore();
+  if (Object.keys(initialStore.items).length === 0) {
+    await resetDemoSeed();
+  } else {
+    await ensureSeededSecretsReadable();
+  }
+
   app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  // Direct Demo Login — no external OAuth or external database required
+  app.post('/api/auth/demo', async (req: Request, res: Response) => {
+    try {
+      const body = req.body || {};
+      const presetKey: unknown = body.preset;
+
+      let uid: string;
+      let email: string;
+      let displayName: string;
+      let role: 'user' | 'staff';
+
+      if (presetKey === 'staff' || presetKey === 'claimant' || presetKey === 'finder') {
+        const preset = DEMO_PERSONAS[presetKey];
+        uid = preset.uid;
+        email = preset.email;
+        displayName = preset.displayName;
+        role = preset.role;
+      } else {
+        const rawName = String(body.displayName || '').trim().slice(0, 60);
+        if (rawName.length < 2) {
+          res.status(400).json({ error: 'Please select a demo role or enter a name (2+ characters).' });
+          return;
+        }
+        role = body.role === 'staff' ? 'staff' : 'user';
+        const rawEmail = String(body.email || '').trim().toLowerCase().slice(0, 120);
+        const slug = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '') || 'member';
+        email = rawEmail.includes('@') ? rawEmail : `${slug}@campus.edu`;
+        const hash = crypto.createHash('sha256').update(`${email}:${role}`).digest('hex').slice(0, 10);
+        uid = `demo_${role}_${hash}`;
+        displayName = rawName;
+      }
+
+      const { profile, isEmptyBoard } = await upsertUserProfile({
+        uid,
+        email,
+        displayName,
+        role,
+        preserveExistingRole: false,
+      });
+
+      if (isEmptyBoard) {
+        await resetDemoSeed(DEMO_PERSONAS.staff.uid, DEMO_PERSONAS.staff.email);
+      } else {
+        await ensureSeededSecretsReadable();
+      }
+
+      const token = createDemoSessionToken(profile);
+      res.json({ token, user: profile });
+    } catch (err: unknown) {
+      console.error('POST /api/auth/demo error:', err);
+      res.status(500).json({ error: 'Failed to start demo session.' });
+    }
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    try {
+      const session = verifyDemoBearerToken(req.headers.authorization);
+      revokeDemoToken(session.tokenHash);
+    } catch {
+      // Ignore missing or already-expired tokens on sign-out
+    }
     res.json({ ok: true });
   });
 
@@ -197,46 +209,34 @@ async function startServer() {
       }
       const result = await extractAttributesFromPhoto(imageDataUrl);
       res.json(result);
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Failed to analyze image.' });
+    } catch (err: unknown) {
+      console.error('POST /api/extract error:', err);
+      res.status(500).json({ error: 'Failed to analyze image.' });
     }
   });
 
   // GET /api/items — public sanitized open items + user's own items (or all for staff)
   app.get('/api/items', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
-      const caller = req.caller!;
       const profile = req.userProfile!;
-      let items: ItemDoc[] = [];
+      const allItems = listItemsForViewer(profile.uid, profile.role);
 
-      if (profile.role === 'staff') {
-        items = await runQuery<ItemDoc>('items', caller.idToken, [], 200);
-      } else {
-        const [openItems, myItems] = await Promise.all([
-          runQuery<ItemDoc>('items', caller.idToken, [{ field: 'status', op: 'EQUAL', value: 'open' }], 120),
-          runQuery<ItemDoc>('items', caller.idToken, [{ field: 'reporterUid', op: 'EQUAL', value: caller.uid }], 100),
-        ]);
-        const map = new Map<string, ItemDoc>();
-        for (const it of [...openItems, ...myItems]) {
-          map.set(it.id, it);
-        }
-        items = Array.from(map.values());
-      }
-
-      const sanitized = items
-        .map((it) => sanitizeItemForViewer(it, caller.uid, profile.role, false))
+      const sanitized = allItems
+        .map((it) => sanitizeItemForViewer(it, profile.uid, profile.role, false))
         .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt));
 
       res.json({ items: sanitized });
-    } catch (err: any) {
-      res.status(err?.status || 500).json({ error: err?.message || 'Failed to load items.' });
+    } catch (err: unknown) {
+      console.error('GET /api/items error:', err);
+      res.status(getSafeErrorStatus(err)).json({
+        error: getSafeErrorMessage(err, 'Failed to load items.'),
+      });
     }
   });
 
   // POST /api/items — create lost or found item (runs Intake + Matching agents)
   app.post('/api/items', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
-      const caller = req.caller!;
       const profile = req.userProfile!;
       const body = req.body || {};
 
@@ -288,7 +288,7 @@ async function startServer() {
             : makeBlurredSvgFallback(`${title} · ${zone}`, '#3B2F8F')
           : photoDataUrl.slice(0, 190_000);
 
-      const newItem: Omit<ItemDoc, 'createdAt' | 'updatedAt'> = {
+      const createdItem = await insertItem({
         id: itemId,
         type,
         title,
@@ -301,29 +301,15 @@ async function startServer() {
         zone,
         occurredAt,
         status: 'open',
-        reporterUid: caller.uid,
-        reporterName: profile.displayName || caller.name,
-        participantUids: [caller.uid],
+        reporterUid: profile.uid,
+        reporterName: profile.displayName,
+        participantUids: [profile.uid],
         blurredPhoto,
         sealedPhoto: photoDataUrl ? sealSecret(photoDataUrl) : '',
         sealedNote: privateNote ? sealSecret(privateNote) : '',
         followUpPrompt,
         isSeeded: false,
-      };
-
-      await commitWrites(
-        [
-          {
-            type: 'create',
-            collection: 'items',
-            docId: itemId,
-            data: newItem as Record<string, unknown>,
-            setCreatedAt: true,
-            setUpdatedAt: true,
-          },
-        ],
-        caller.idToken
-      );
+      });
 
       await logIntakeAction({
         itemId,
@@ -331,75 +317,58 @@ async function startServer() {
         type,
         category,
         followUpPrompt,
-        actorUid: caller.uid,
-        idToken: caller.idToken,
+        actorUid: profile.uid,
       });
 
       const matchedCaseDoc = await runMatchingForNewItem({
-        newItem: newItem as ItemDoc,
-        actorUid: caller.uid,
-        idToken: caller.idToken,
+        newItem: createdItem,
+        actorUid: profile.uid,
       });
 
       let enrichedMatch = null;
       if (matchedCaseDoc) {
-        const [lostIt, foundIt] = await Promise.all([
-          getDoc<ItemDoc>('items', matchedCaseDoc.lostItemId, caller.idToken),
-          getDoc<ItemDoc>('items', matchedCaseDoc.foundItemId, caller.idToken),
-        ]);
-        enrichedMatch = sanitizeCaseForViewer(matchedCaseDoc, lostIt, foundIt, caller.uid, profile.role);
+        const lostIt = getItemById(matchedCaseDoc.lostItemId);
+        const foundIt = getItemById(matchedCaseDoc.foundItemId);
+        enrichedMatch = sanitizeCaseForViewer(matchedCaseDoc, lostIt, foundIt, profile.uid, profile.role);
       }
 
       res.status(201).json({
-        item: sanitizeItemForViewer(newItem as ItemDoc, caller.uid, profile.role, false),
+        item: sanitizeItemForViewer(createdItem, profile.uid, profile.role, false),
         matchedCase: enrichedMatch,
       });
-    } catch (err: any) {
-      res.status(err?.status || 500).json({ error: err?.message || 'Failed to submit item.' });
+    } catch (err: unknown) {
+      console.error('POST /api/items error:', err);
+      res.status(getSafeErrorStatus(err)).json({
+        error: getSafeErrorMessage(err, 'Failed to submit item.'),
+      });
     }
   });
 
   // GET /api/cases — list cases for current user (staff: all)
   app.get('/api/cases', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
-      const caller = req.caller!;
       const profile = req.userProfile!;
-      const rawCases = await loadCasesForViewer(caller, profile);
+      const rawCases = listCasesForViewer(profile.uid, profile.role);
+      const store = readStore();
 
-      // Load referenced items safely
-      const itemIds = new Set<string>();
-      for (const c of rawCases) {
-        itemIds.add(c.lostItemId);
-        itemIds.add(c.foundItemId);
-      }
-
-      const itemEntries = await Promise.all(
-        Array.from(itemIds).map(async (id) => {
-          try {
-            const doc = await getDoc<ItemDoc>('items', id, caller.idToken);
-            return [id, doc] as const;
-          } catch {
-            return [id, null] as const;
-          }
-        })
-      );
-      const itemMap = new Map<string, ItemDoc | null>(itemEntries);
-
-      const cases = rawCases
+      const sanitizedCases = rawCases
         .map((c) =>
           sanitizeCaseForViewer(
             c,
-            itemMap.get(c.lostItemId) || null,
-            itemMap.get(c.foundItemId) || null,
-            caller.uid,
+            store.items[c.lostItemId] || null,
+            store.items[c.foundItemId] || null,
+            profile.uid,
             profile.role
           )
         )
         .sort((a, b) => Date.parse(b.matchedAt || b.createdAt || '') - Date.parse(a.matchedAt || a.createdAt || ''));
 
-      res.json({ cases });
-    } catch (err: any) {
-      res.status(err?.status || 500).json({ error: err?.message || 'Failed to fetch cases.' });
+      res.json({ cases: sanitizedCases });
+    } catch (err: unknown) {
+      console.error('GET /api/cases error:', err);
+      res.status(getSafeErrorStatus(err)).json({
+        error: getSafeErrorMessage(err, 'Failed to fetch cases.'),
+      });
     }
   });
 
@@ -412,15 +381,17 @@ async function startServer() {
         return;
       }
 
-      const caller = req.caller!;
       const profile = req.userProfile!;
-      const caseDoc = await getDoc<CaseDoc>('cases', caseId, caller.idToken);
+      const caseDoc = getCaseById(caseId);
       if (!caseDoc) {
         res.status(404).json({ error: 'Case not found.' });
         return;
       }
 
-      const isParticipant = caseDoc.participantUids.includes(caller.uid);
+      const isParticipant =
+        caseDoc.lostUserId === profile.uid ||
+        caseDoc.foundUserId === profile.uid ||
+        caseDoc.participantUids.includes(profile.uid);
       if (!isParticipant && profile.role !== 'staff') {
         res.status(403).json({ error: 'You are not authorized to verify this case.' });
         return;
@@ -431,10 +402,8 @@ async function startServer() {
         return;
       }
 
-      const [lostItem, foundItem] = await Promise.all([
-        getDoc<ItemDoc>('items', caseDoc.lostItemId, caller.idToken),
-        getDoc<ItemDoc>('items', caseDoc.foundItemId, caller.idToken),
-      ]);
+      const lostItem = getItemById(caseDoc.lostItemId);
+      const foundItem = getItemById(caseDoc.foundItemId);
 
       if (!foundItem) {
         res.status(404).json({ error: 'Found item record missing.' });
@@ -445,15 +414,17 @@ async function startServer() {
         caseDoc,
         foundItem,
         lostItem,
-        actorUid: caller.uid,
-        idToken: caller.idToken,
+        actorUid: profile.uid,
       });
 
       res.json({
-        case: sanitizeCaseForViewer(updated, lostItem, foundItem, caller.uid, profile.role),
+        case: sanitizeCaseForViewer(updated, lostItem, foundItem, profile.uid, profile.role),
       });
-    } catch (err: any) {
-      res.status(err?.status || 500).json({ error: err?.message || 'Could not start verification.' });
+    } catch (err: unknown) {
+      console.error('POST /api/cases/:id/verify/start error:', err);
+      res.status(getSafeErrorStatus(err)).json({
+        error: getSafeErrorMessage(err, 'Could not start verification.'),
+      });
     }
   });
 
@@ -472,15 +443,17 @@ async function startServer() {
         return;
       }
 
-      const caller = req.caller!;
       const profile = req.userProfile!;
-      const caseDoc = await getDoc<CaseDoc>('cases', caseId, caller.idToken);
+      const caseDoc = getCaseById(caseId);
       if (!caseDoc) {
         res.status(404).json({ error: 'Case not found.' });
         return;
       }
 
-      const isParticipant = caseDoc.participantUids.includes(caller.uid);
+      const isParticipant =
+        caseDoc.lostUserId === profile.uid ||
+        caseDoc.foundUserId === profile.uid ||
+        caseDoc.participantUids.includes(profile.uid);
       if (!isParticipant && profile.role !== 'staff') {
         res.status(403).json({ error: 'You are not authorized to answer for this case.' });
         return;
@@ -491,10 +464,8 @@ async function startServer() {
         return;
       }
 
-      const [lostItem, foundItem] = await Promise.all([
-        getDoc<ItemDoc>('items', caseDoc.lostItemId, caller.idToken),
-        getDoc<ItemDoc>('items', caseDoc.foundItemId, caller.idToken),
-      ]);
+      const lostItem = getItemById(caseDoc.lostItemId);
+      const foundItem = getItemById(caseDoc.foundItemId);
 
       if (!foundItem) {
         res.status(404).json({ error: 'Found item record missing.' });
@@ -505,12 +476,10 @@ async function startServer() {
         caseDoc,
         foundItem,
         answers,
-        actorUid: caller.uid,
-        idToken: caller.idToken,
+        actorUid: profile.uid,
       });
 
-      const sanitized = sanitizeCaseForViewer(updatedCase, lostItem, foundItem, caller.uid, profile.role);
-      // Strip exact verificationScore from non-staff response so per-answer/exact count isn't leaked
+      const sanitized = sanitizeCaseForViewer(updatedCase, lostItem, foundItem, profile.uid, profile.role);
       if (profile.role !== 'staff') {
         sanitized.verificationScore = passed ? 2 : 0;
       }
@@ -520,8 +489,11 @@ async function startServer() {
         passed,
         userFlagged,
       });
-    } catch (err: any) {
-      res.status(err?.status || 500).json({ error: err?.message || 'Verification evaluation failed.' });
+    } catch (err: unknown) {
+      console.error('POST /api/cases/:id/verify/answer error:', err);
+      res.status(getSafeErrorStatus(err)).json({
+        error: getSafeErrorMessage(err, 'Verification evaluation failed.'),
+      });
     }
   });
 
@@ -537,18 +509,15 @@ async function startServer() {
           res.status(400).json({ error: 'Invalid case ID.' });
           return;
         }
-        const caller = req.caller!;
         const profile = req.userProfile!;
-        const caseDoc = await getDoc<CaseDoc>('cases', caseId, caller.idToken);
+        const caseDoc = getCaseById(caseId);
         if (!caseDoc) {
           res.status(404).json({ error: 'Case not found.' });
           return;
         }
 
-        const [lostItem, foundItem] = await Promise.all([
-          getDoc<ItemDoc>('items', caseDoc.lostItemId, caller.idToken),
-          getDoc<ItemDoc>('items', caseDoc.foundItemId, caller.idToken),
-        ]);
+        const lostItem = getItemById(caseDoc.lostItemId);
+        const foundItem = getItemById(caseDoc.foundItemId);
 
         let pickupPoint = caseDoc.pickupPoint;
         let pickupCode = caseDoc.pickupCode;
@@ -564,79 +533,60 @@ async function startServer() {
           qrCodeDataUrl = creds.qrCodeDataUrl;
         }
 
-        const patch: Record<string, unknown> = {
-          status: 'handover_ready',
-          staffApproved: true,
-          staffApprovedBy: caller.uid,
-          flagReason: '',
-          pickupPoint,
-          pickupCode,
-          qrCodeDataUrl,
-        };
-
+        const nowIso = new Date().toISOString();
         const logId = `log_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-        await commitWrites(
-          [
-            {
-              type: 'update',
-              collection: 'cases',
-              docId: caseDoc.id,
-              data: patch,
-              updateMask: Object.keys(patch),
-              setUpdatedAt: true,
-            },
-            {
-              type: 'create',
-              collection: 'agentLogs',
-              docId: logId,
-              data: {
-                id: logId,
-                agent: 'Handover',
-                action: 'Staff approved release',
-                summary: `Staff investigator approved ${caseDoc.category} case ${caseDoc.id.slice(-6).toUpperCase()} for pickup (${pickupCode}).`,
-                caseId: caseDoc.id,
-                itemId: caseDoc.foundItemId,
-                actorUid: caller.uid,
-                targetUid: caseDoc.lostUserId,
-                participantUids: caseDoc.participantUids,
-                severity: 'success',
-                isSeeded: false,
-              },
-              setCreatedAt: true,
-              setUpdatedAt: false,
-            },
-          ],
-          caller.idToken
-        );
+
+        const updatedCase: CaseDoc = await mutateStore((store) => {
+          const current = store.cases[caseDoc.id] || caseDoc;
+          const next: CaseDoc = {
+            ...current,
+            status: 'handover_ready',
+            staffApproved: true,
+            staffApprovedBy: profile.uid,
+            flagReason: '',
+            pickupPoint,
+            pickupCode,
+            qrCodeDataUrl,
+            updatedAt: nowIso,
+          };
+          store.cases[caseDoc.id] = next;
+
+          store.agentLogs[logId] = {
+            id: logId,
+            agent: 'Handover',
+            action: 'Staff approved release',
+            summary: `Staff investigator approved ${caseDoc.category} case ${caseDoc.id.slice(-6).toUpperCase()} for pickup (${pickupCode}).`,
+            caseId: caseDoc.id,
+            itemId: caseDoc.foundItemId,
+            actorUid: profile.uid,
+            targetUid: caseDoc.lostUserId,
+            participantUids: caseDoc.participantUids,
+            severity: 'success',
+            isSeeded: false,
+            createdAt: nowIso,
+          };
+
+          return next;
+        });
 
         await dispatchNotification({
           userId: caseDoc.lostUserId,
-          createdByUid: caller.uid,
+          createdByUid: profile.uid,
           caseId: caseDoc.id,
           type: 'handover_ready',
           title: `Staff approved pickup — code ${pickupCode}`,
           message: `Your ${caseDoc.category} is cleared for collection at ${pickupPoint}.`,
           participantUids: caseDoc.participantUids,
-          idToken: caller.idToken,
         });
-
-        const updatedCase: CaseDoc = {
-          ...caseDoc,
-          ...patch,
-          status: 'handover_ready',
-          staffApproved: true,
-          staffApprovedBy: caller.uid,
-          flagReason: '',
-          pickupPoint,
-          pickupCode,
-          qrCodeDataUrl,
-        };
 
         res.json({
-          case: sanitizeCaseForViewer(updatedCase, lostItem, foundItem, caller.uid, profile.role),
+          case: sanitizeCaseForViewer(updatedCase, lostItem, foundItem, profile.uid, profile.role),
         });
-      } catch (err: any) {
-        res.status(err?.status || 500).json({ error: err?.message || 'Staff approval failed.' });
+      } catch (err: unknown) {
+        console.error('POST /api/cases/:id/staff/approve error:', err);
+        res.status(getSafeErrorStatus(err)).json({
+          error: getSafeErrorMessage(err, 'Staff approval failed.'),
+        });
       }
     }
   );
@@ -650,15 +600,17 @@ async function startServer() {
         return;
       }
 
-      const caller = req.caller!;
       const profile = req.userProfile!;
-      const caseDoc = await getDoc<CaseDoc>('cases', caseId, caller.idToken);
+      const caseDoc = getCaseById(caseId);
       if (!caseDoc) {
         res.status(404).json({ error: 'Case not found.' });
         return;
       }
 
-      const isParticipant = caseDoc.participantUids.includes(caller.uid);
+      const isParticipant =
+        caseDoc.lostUserId === profile.uid ||
+        caseDoc.foundUserId === profile.uid ||
+        caseDoc.participantUids.includes(profile.uid);
       if (!isParticipant && profile.role !== 'staff') {
         res.status(403).json({ error: 'Not authorized to confirm handover for this case.' });
         return;
@@ -674,84 +626,67 @@ async function startServer() {
         return;
       }
 
-      const [lostItem, foundItem] = await Promise.all([
-        getDoc<ItemDoc>('items', caseDoc.lostItemId, caller.idToken),
-        getDoc<ItemDoc>('items', caseDoc.foundItemId, caller.idToken),
-      ]);
+      const lostItem = getItemById(caseDoc.lostItemId);
+      const foundItem = getItemById(caseDoc.foundItemId);
 
       const closedCase = await confirmHandoverCase({
         caseDoc,
         lostItem,
         foundItem,
-        actorUid: caller.uid,
+        actorUid: profile.uid,
         actorRole: profile.role,
         approveHighValue: Boolean(req.body?.approveHighValue),
-        idToken: caller.idToken,
       });
 
       res.json({
-        case: sanitizeCaseForViewer(closedCase, lostItem, foundItem, caller.uid, profile.role),
+        case: sanitizeCaseForViewer(closedCase, lostItem, foundItem, profile.uid, profile.role),
       });
-    } catch (err: any) {
-      res.status(err?.status || 500).json({ error: err?.message || 'Handover confirmation failed.' });
+    } catch (err: unknown) {
+      console.error('POST /api/cases/:id/handover/confirm error:', err);
+      res.status(getSafeErrorStatus(err)).json({
+        error: getSafeErrorMessage(err, 'Handover confirmation failed.'),
+      });
     }
   });
 
   // GET /api/logs — agent activity timeline
   app.get('/api/logs', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
-      const caller = req.caller!;
       const profile = req.userProfile!;
-      const rawLogs =
-        profile.role === 'staff'
-          ? await runQuery<AgentLogDoc>('agentLogs', caller.idToken, [], 150)
-          : await runQuery<AgentLogDoc>(
-              'agentLogs',
-              caller.idToken,
-              [{ field: 'participantUids', op: 'ARRAY_CONTAINS', value: caller.uid }],
-              100
-            );
-
+      const rawLogs = listLogsForViewer(profile.uid, profile.role);
       const logs = rawLogs.sort(
         (a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '')
       );
       res.json({ logs });
-    } catch (err: any) {
-      res.status(err?.status || 500).json({ error: err?.message || 'Failed to load logs.' });
+    } catch (err: unknown) {
+      console.error('GET /api/logs error:', err);
+      res.status(getSafeErrorStatus(err)).json({
+        error: getSafeErrorMessage(err, 'Failed to load logs.'),
+      });
     }
   });
 
   // GET /api/stats — reported, matched, returned, average time to match
   app.get('/api/stats', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
-      const caller = req.caller!;
       const profile = req.userProfile!;
-
-      const [openItems, ownItems, cases] = await Promise.all([
-        profile.role === 'staff'
-          ? runQuery<ItemDoc>('items', caller.idToken, [], 250)
-          : runQuery<ItemDoc>('items', caller.idToken, [{ field: 'status', op: 'EQUAL', value: 'open' }], 150),
-        profile.role === 'staff'
-          ? Promise.resolve([] as ItemDoc[])
-          : runQuery<ItemDoc>('items', caller.idToken, [{ field: 'reporterUid', op: 'EQUAL', value: caller.uid }], 100),
-        loadCasesForViewer(caller, profile),
-      ]);
+      const allVisibleItems = listItemsForViewer(profile.uid, profile.role);
+      const visibleCases = listCasesForViewer(profile.uid, profile.role);
 
       const itemMap = new Map<string, ItemDoc>();
-      for (const it of [...openItems, ...ownItems]) {
+      for (const it of allVisibleItems) {
         itemMap.set(it.id, it);
       }
 
-      const items = Array.from(itemMap.values());
-      const reportedLost = items.filter((i) => i.type === 'lost').length;
-      const reportedFound = items.filter((i) => i.type === 'found').length;
-      const matched = cases.length;
-      const returned = cases.filter((c) => c.status === 'closed').length;
-      const flagged = cases.filter((c) => c.status === 'flagged').length;
+      const reportedLost = allVisibleItems.filter((i) => i.type === 'lost').length;
+      const reportedFound = allVisibleItems.filter((i) => i.type === 'found').length;
+      const matched = visibleCases.length;
+      const returned = visibleCases.filter((c) => c.status === 'closed').length;
+      const flagged = visibleCases.filter((c) => c.status === 'flagged').length;
 
       let totalMatchHours = 0;
       let matchSamples = 0;
-      for (const c of cases) {
+      for (const c of visibleCases) {
         const lostIt = itemMap.get(c.lostItemId);
         const lostMs = lostIt ? Date.parse(lostIt.occurredAt) : NaN;
         const matchMs = Date.parse(c.matchedAt || c.createdAt || '');
@@ -762,7 +697,7 @@ async function startServer() {
       }
 
       const stats: StatsResponse = {
-        reported: items.length,
+        reported: allVisibleItems.length,
         reportedLost,
         reportedFound,
         matched,
@@ -772,27 +707,28 @@ async function startServer() {
       };
 
       res.json({ stats });
-    } catch (err: any) {
-      res.status(err?.status || 500).json({ error: err?.message || 'Failed to compute stats.' });
+    } catch (err: unknown) {
+      console.error('GET /api/stats error:', err);
+      res.status(getSafeErrorStatus(err)).json({
+        error: getSafeErrorMessage(err, 'Failed to compute stats.'),
+      });
     }
   });
 
   // Notifications
   app.get('/api/notifications', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
-      const caller = req.caller!;
-      const raw = await runQuery<NotificationDoc>(
-        'notifications',
-        caller.idToken,
-        [{ field: 'userId', op: 'EQUAL', value: caller.uid }],
-        60
-      );
-      const notifications = raw.sort(
+      const profile = req.userProfile!;
+      const raw = listNotificationsForUser(profile.uid);
+      const notificationsList = raw.sort(
         (a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '')
       );
-      res.json({ notifications });
-    } catch (err: any) {
-      res.status(err?.status || 500).json({ error: err?.message || 'Failed to load notifications.' });
+      res.json({ notifications: notificationsList });
+    } catch (err: unknown) {
+      console.error('GET /api/notifications error:', err);
+      res.status(getSafeErrorStatus(err)).json({
+        error: getSafeErrorMessage(err, 'Failed to load notifications.'),
+      });
     }
   });
 
@@ -803,10 +739,13 @@ async function startServer() {
         res.status(400).json({ error: 'Invalid notification ID.' });
         return;
       }
-      await updateDoc('notifications', id, { read: true }, req.caller!.idToken);
+      await markNotificationRead(id, req.userProfile!.uid);
       res.json({ ok: true });
-    } catch (err: any) {
-      res.status(err?.status || 500).json({ error: err?.message || 'Failed to update notification.' });
+    } catch (err: unknown) {
+      console.error('POST /api/notifications/:id/read error:', err);
+      res.status(getSafeErrorStatus(err)).json({
+        error: getSafeErrorMessage(err, 'Failed to update notification.'),
+      });
     }
   });
 
@@ -816,21 +755,27 @@ async function startServer() {
     requireStaff,
     async (req: AuthedRequest, res: Response) => {
       try {
-        const sent = await sendStuckCaseReminders(req.caller!.uid, req.caller!.idToken);
+        const sent = await sendStuckCaseReminders(req.userProfile!.uid);
         res.json({ remindersSent: sent });
-      } catch (err: any) {
-        res.status(err?.status || 500).json({ error: err?.message || 'Failed to send reminders.' });
+      } catch (err: unknown) {
+        console.error('POST /api/notifications/reminders error:', err);
+        res.status(getSafeErrorStatus(err)).json({
+          error: getSafeErrorMessage(err, 'Failed to send reminders.'),
+        });
       }
     }
   );
 
   // Staff user moderation endpoints
-  app.get('/api/staff/users', requireAuth, requireStaff, async (req: AuthedRequest, res: Response) => {
+  app.get('/api/staff/users', requireAuth, requireStaff, async (_req: AuthedRequest, res: Response) => {
     try {
-      const users = await runQuery<UserProfile>('users', req.caller!.idToken, [], 100);
-      res.json({ users });
-    } catch (err: any) {
-      res.status(err?.status || 500).json({ error: err?.message || 'Failed to load users.' });
+      const usersList = listAllUsers();
+      res.json({ users: usersList });
+    } catch (err: unknown) {
+      console.error('GET /api/staff/users error:', err);
+      res.status(getSafeErrorStatus(err)).json({
+        error: getSafeErrorMessage(err, 'Failed to load users.'),
+      });
     }
   });
 
@@ -845,10 +790,13 @@ async function startServer() {
           res.status(400).json({ error: 'Invalid UID.' });
           return;
         }
-        await updateDoc('users', uid, { flaggedUser: false, failedClaimCount: 0 }, req.caller!.idToken);
+        await unflagUser(uid);
         res.json({ ok: true });
-      } catch (err: any) {
-        res.status(err?.status || 500).json({ error: err?.message || 'Failed to clear user flag.' });
+      } catch (err: unknown) {
+        console.error('POST /api/staff/users/:uid/unflag error:', err);
+        res.status(getSafeErrorStatus(err)).json({
+          error: getSafeErrorMessage(err, 'Failed to clear user flag.'),
+        });
       }
     }
   );
@@ -856,11 +804,14 @@ async function startServer() {
   // POST /api/seed/reset — reset demo data (staff only)
   app.post('/api/seed/reset', requireAuth, requireStaff, async (req: AuthedRequest, res: Response) => {
     try {
-      const caller = req.caller!;
-      const result = await resetDemoSeed(caller.uid, caller.email, caller.idToken);
+      const profile = req.userProfile!;
+      const result = await resetDemoSeed(profile.uid, profile.email);
       res.json({ ok: true, seeded: result });
-    } catch (err: any) {
-      res.status(err?.status || 500).json({ error: err?.message || 'Failed to reset demo data.' });
+    } catch (err: unknown) {
+      console.error('POST /api/seed/reset error:', err);
+      res.status(getSafeErrorStatus(err)).json({
+        error: getSafeErrorMessage(err, 'Failed to reset demo data.'),
+      });
     }
   });
 

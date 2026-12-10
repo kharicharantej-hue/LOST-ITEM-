@@ -5,9 +5,10 @@
   --bg-canvas: #F7F3EE;
   --bg-surface: #FFFFFF;
   --bg-surface-elevated: #FCFBF9;
-  --border-subtle: #E3DBD0;
+  --border-subtle: #E1D8CA;
+  --grid-dot: rgba(59, 47, 143, 0.14);
   --text-primary: #1B162D;
-  --text-secondary: #5C5578;
+  --text-secondary: #5A5276;
   --accent-primary: #3B2F8F;
   --accent-primary-fg: #FFFFFF;
   --accent-thread: #D94E3F;
@@ -17,9 +18,10 @@
 
 .dark {
   --bg-canvas: #0E0B1F;
-  --bg-surface: rgba(24, 20, 51, 0.88);
-  --bg-surface-elevated: #1F1A42;
+  --bg-surface: rgba(24, 20, 51, 0.9);
+  --bg-surface-elevated: #1B163C;
   --border-subtle: #2E2860;
+  --grid-dot: rgba(183, 166, 255, 0.14);
   --text-primary: #F5EFE6;
   --text-secondary: #9A93C4;
   --accent-primary: #B7A6FF;
@@ -35,6 +37,11 @@ body {
   color: var(--text-primary);
   font-family: 'Manrope', system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+.evidence-canvas {
+  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+  background-size: 26px 26px;
 }
 
 h1,
@@ -55,17 +62,21 @@ h3,
   backdrop-filter: blur(14px);
 }
 
+.ticket-perforation {
+  border-top: 1px dashed var(--border-subtle);
+}
+
 .coral-thread-glow {
-  filter: drop-shadow(0 0 6px rgba(255, 122, 107, 0.55));
+  filter: drop-shadow(0 0 7px rgba(255, 122, 107, 0.55));
 }
 
 :root:not(.dark) .coral-thread-glow {
-  filter: drop-shadow(0 0 4px rgba(217, 78, 63, 0.28));
+  filter: drop-shadow(0 0 4px rgba(217, 78, 63, 0.25));
 }
 
 @keyframes drawThread {
   from {
-    stroke-dashoffset: 260;
+    stroke-dashoffset: 320;
   }
   to {
     stroke-dashoffset: 0;
@@ -73,7 +84,7 @@ h3,
 }
 
 .animate-draw-thread {
-  stroke-dasharray: 260;
+  stroke-dasharray: 320;
   stroke-dashoffset: 0;
   animation: drawThread 900ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }

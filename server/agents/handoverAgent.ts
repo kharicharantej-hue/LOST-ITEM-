@@ -1,8 +1,8 @@
 import crypto from 'crypto';
 import QRCode from 'qrcode';
-import { AgentLogDoc, CaseDoc, HIGH_VALUE_CATEGORIES, ItemDoc } from '../../shared/types.ts';
+import { CaseDoc, HIGH_VALUE_CATEGORIES, ItemDoc } from '../../shared/types.ts';
 import { getPickupPointForZone } from '../campusZones.ts';
-import { commitWrites } from '../firestoreRest.ts';
+import { mutateStore } from '../localStore.ts';
 
 export async function generateHandoverCredentials(params: {
   caseId: string;
@@ -35,9 +35,8 @@ export async function confirmHandoverCase(params: {
   actorUid: string;
   actorRole: 'user' | 'staff';
   approveHighValue?: boolean;
-  idToken: string;
 }): Promise<CaseDoc> {
-  const { caseDoc, lostItem, foundItem, actorUid, actorRole, approveHighValue, idToken } = params;
+  const { caseDoc, lostItem, foundItem, actorUid, actorRole, approveHighValue } = params;
 
   const isHighValue =
     caseDoc.requiresStaffApproval || HIGH_VALUE_CATEGORIES.has(caseDoc.category);
@@ -58,82 +57,54 @@ export async function confirmHandoverCase(params: {
     throw err;
   }
 
-  const closedAt = new Date().toISOString();
+  const nowIso = new Date().toISOString();
   const logId = `log_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 
-  const casePatch: Record<string, unknown> = {
-    status: 'closed',
-    staffApproved,
-    staffApprovedBy,
-    closedAt,
-  };
+  return mutateStore((store) => {
+    const current = store.cases[caseDoc.id] || caseDoc;
+    const updatedCase: CaseDoc = {
+      ...current,
+      status: 'closed',
+      staffApproved,
+      staffApprovedBy,
+      closedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    store.cases[caseDoc.id] = updatedCase;
 
-  const writes: Parameters<typeof commitWrites>[0] = [
-    {
-      type: 'update',
-      collection: 'cases',
-      docId: caseDoc.id,
-      data: casePatch,
-      updateMask: Object.keys(casePatch),
-      setUpdatedAt: true,
-    },
-  ];
+    if (lostItem && store.items[lostItem.id]) {
+      store.items[lostItem.id] = {
+        ...store.items[lostItem.id],
+        status: 'returned',
+        updatedAt: nowIso,
+      };
+    }
 
-  if (lostItem) {
-    writes.push({
-      type: 'update',
-      collection: 'items',
-      docId: lostItem.id,
-      data: { status: 'returned' },
-      updateMask: ['status'],
-      setUpdatedAt: true,
-    });
-  }
+    if (foundItem && store.items[foundItem.id]) {
+      store.items[foundItem.id] = {
+        ...store.items[foundItem.id],
+        status: 'returned',
+        updatedAt: nowIso,
+      };
+    }
 
-  if (foundItem) {
-    writes.push({
-      type: 'update',
-      collection: 'items',
-      docId: foundItem.id,
-      data: { status: 'returned' },
-      updateMask: ['status'],
-      setUpdatedAt: true,
-    });
-  }
+    store.agentLogs[logId] = {
+      id: logId,
+      agent: 'Handover',
+      action: 'Confirmed item handover & closed case',
+      summary: `Code ${caseDoc.pickupCode || 'N/A'} verified at ${caseDoc.pickupPoint || 'Campus Safety Desk'}.${
+        isHighValue ? ' Staff approval recorded.' : ''
+      }`,
+      caseId: caseDoc.id,
+      itemId: caseDoc.foundItemId,
+      actorUid,
+      targetUid: caseDoc.lostUserId,
+      participantUids: caseDoc.participantUids,
+      severity: 'success',
+      isSeeded: false,
+      createdAt: nowIso,
+    };
 
-  const log: Omit<AgentLogDoc, 'createdAt'> = {
-    id: logId,
-    agent: 'Handover',
-    action: 'Confirmed item handover & closed case',
-    summary: `Code ${caseDoc.pickupCode || 'N/A'} verified at ${caseDoc.pickupPoint || 'Campus Safety Desk'}.${
-      isHighValue ? ' Staff approval recorded.' : ''
-    }`,
-    caseId: caseDoc.id,
-    itemId: caseDoc.foundItemId,
-    actorUid,
-    targetUid: caseDoc.lostUserId,
-    participantUids: caseDoc.participantUids,
-    severity: 'success',
-    isSeeded: false,
-  };
-
-  writes.push({
-    type: 'create',
-    collection: 'agentLogs',
-    docId: logId,
-    data: log as Record<string, unknown>,
-    setCreatedAt: true,
-    setUpdatedAt: false,
+    return updatedCase;
   });
-
-  await commitWrites(writes, idToken);
-
-  return {
-    ...caseDoc,
-    ...casePatch,
-    status: 'closed',
-    staffApproved,
-    staffApprovedBy,
-    closedAt,
-  };
 }
