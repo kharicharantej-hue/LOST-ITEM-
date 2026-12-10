@@ -1,0 +1,449 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated campus member or staff investigator profile.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth user ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified user email address."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Avatar URL."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "staff"],
+          "description": "Access control role."
+        },
+        "failedClaimCount": {
+          "type": "integer",
+          "description": "Number of failed ownership verification attempts."
+        },
+        "flaggedUser": {
+          "type": "boolean",
+          "description": "True when repeated failed claims trigger a staff review flag."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "failedClaimCount", "flaggedUser", "createdAt", "updatedAt"]
+    },
+    "SystemBootstrap": {
+      "title": "SystemBootstrap",
+      "description": "Sentinel record marking that the initial staff account has been provisioned.",
+      "type": "object",
+      "properties": {
+        "firstStaffUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["firstStaffUid", "createdAt"]
+    },
+    "ItemReport": {
+      "title": "ItemReport",
+      "description": "Lost or found item report with extracted vision attributes and sealed private note.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["lost", "found"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "enum": ["phone", "wallet", "laptop", "keys", "bag", "bottle", "headphones", "glasses", "other"]
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "brand": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "visibleText": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "distinguishingMarks": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "description": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 2000
+        },
+        "zone": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "occurredAt": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "matched", "returned", "archived"]
+        },
+        "reporterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reporterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "participantUids": {
+          "type": "array",
+          "description": "Bounded list of matched participant UIDs (max 10)."
+        },
+        "blurredPhoto": {
+          "type": "string",
+          "maxLength": 200000
+        },
+        "sealedPhoto": {
+          "type": "string",
+          "maxLength": 500000
+        },
+        "sealedNote": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "followUpPrompt": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "isSeeded": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "type", "title", "category", "color", "brand", "visibleText", "distinguishingMarks", "description", "zone", "occurredAt", "status", "reporterUid", "reporterName", "participantUids", "blurredPhoto", "sealedPhoto", "sealedNote", "followUpPrompt", "isSeeded", "createdAt", "updatedAt"]
+    },
+    "DetectiveCase": {
+      "title": "DetectiveCase",
+      "description": "Matched pair linking a lost report and found report with score breakdown, verification state, and handover details.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lostItemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "foundItemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lostUserId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "foundUserId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantUids": {
+          "type": "array"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["phone", "wallet", "laptop", "keys", "bag", "bottle", "headphones", "glasses", "other"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["matched", "verifying", "verified", "flagged", "handover_ready", "closed"]
+        },
+        "matchScore": {
+          "type": "number"
+        },
+        "scoreBreakdown": {
+          "type": "object",
+          "properties": {
+            "appearance": { "type": "number" },
+            "description": { "type": "number" },
+            "timeProximity": { "type": "number" },
+            "locationProximity": { "type": "number" },
+            "reasoning": { "type": "string", "maxLength": 600 }
+          }
+        },
+        "questions": {
+          "type": "array"
+        },
+        "answers": {
+          "type": "array"
+        },
+        "verificationScore": {
+          "type": "integer"
+        },
+        "verificationAttempts": {
+          "type": "integer"
+        },
+        "verificationSummary": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "requiresStaffApproval": {
+          "type": "boolean"
+        },
+        "staffApproved": {
+          "type": "boolean"
+        },
+        "staffApprovedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "flagReason": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "pickupPoint": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "pickupCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "qrCodeDataUrl": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "matchedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "closedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "isSeeded": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "lostItemId", "foundItemId", "lostUserId", "foundUserId", "participantUids", "category", "status", "matchScore", "scoreBreakdown", "questions", "answers", "verificationScore", "verificationAttempts", "verificationSummary", "requiresStaffApproval", "staffApproved", "staffApprovedBy", "flagReason", "pickupPoint", "pickupCode", "qrCodeDataUrl", "matchedAt", "closedAt", "isSeeded", "createdAt", "updatedAt"]
+    },
+    "AgentLog": {
+      "title": "AgentLog",
+      "description": "Audit log entry written by Intake, Matching, Verification, Notification, or Handover agents.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "agent": {
+          "type": "string",
+          "enum": ["Intake", "Matching", "Verification", "Notification", "Handover"]
+        },
+        "action": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 600
+        },
+        "caseId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "itemId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "participantUids": {
+          "type": "array"
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["info", "success", "warning"]
+        },
+        "isSeeded": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "agent", "action", "summary", "caseId", "itemId", "actorUid", "targetUid", "participantUids", "severity", "isSeeded", "createdAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Simulated email and in-app notification for match, verification, and reminder events.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "caseId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "enum": ["match_found", "verified", "reminder", "flagged", "handover_ready"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "message": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 600
+        },
+        "recipientEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "isSeeded": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "createdByUid", "caseId", "type", "title", "message", "recipientEmail", "read", "isSeeded", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles containing email and role assignments (user or staff)."
+    },
+    "/system/{docId}": {
+      "schema": { "$ref": "#/entities/SystemBootstrap" },
+      "description": "System bootstrap sentinel document."
+    },
+    "/items/{itemId}": {
+      "schema": { "$ref": "#/entities/ItemReport" },
+      "description": "Lost and found item reports with extracted attributes and sealed private notes."
+    },
+    "/cases/{caseId}": {
+      "schema": { "$ref": "#/entities/DetectiveCase" },
+      "description": "Matched lost/found pairs with verification state and handover metadata."
+    },
+    "/agentLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AgentLog" },
+      "description": "Chronological timeline of actions performed by the 5 detective agents."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "User-scoped notifications and simulated email dispatches."
+    }
+  }
+}

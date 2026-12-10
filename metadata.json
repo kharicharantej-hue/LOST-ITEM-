@@ -1,0 +1,6 @@
+{
+  "name": "Lost & Found Detective",
+  "description": "Multi-agent campus lost-and-found investigation platform with Gemini vision extraction, weighted evidence matching, semantic ownership verification, and QR handover.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

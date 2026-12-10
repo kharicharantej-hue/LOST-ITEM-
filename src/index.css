@@ -1,0 +1,87 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #F7F3EE;
+  --bg-surface: #FFFFFF;
+  --bg-surface-elevated: #FCFBF9;
+  --border-subtle: #E3DBD0;
+  --text-primary: #1B162D;
+  --text-secondary: #5C5578;
+  --accent-primary: #3B2F8F;
+  --accent-primary-fg: #FFFFFF;
+  --accent-thread: #D94E3F;
+  --accent-verified: #0F8A62;
+  --accent-warn: #B45309;
+}
+
+.dark {
+  --bg-canvas: #0E0B1F;
+  --bg-surface: rgba(24, 20, 51, 0.88);
+  --bg-surface-elevated: #1F1A42;
+  --border-subtle: #2E2860;
+  --text-primary: #F5EFE6;
+  --text-secondary: #9A93C4;
+  --accent-primary: #B7A6FF;
+  --accent-primary-fg: #0E0B1F;
+  --accent-thread: #FF7A6B;
+  --accent-verified: #7CF2C8;
+  --accent-warn: #FBBF24;
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: 'Manrope', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: 'Fraunces', Georgia, serif;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.evidence-surface {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(14px);
+}
+
+.coral-thread-glow {
+  filter: drop-shadow(0 0 6px rgba(255, 122, 107, 0.55));
+}
+
+:root:not(.dark) .coral-thread-glow {
+  filter: drop-shadow(0 0 4px rgba(217, 78, 63, 0.28));
+}
+
+@keyframes drawThread {
+  from {
+    stroke-dashoffset: 260;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-draw-thread {
+  stroke-dasharray: 260;
+  stroke-dashoffset: 0;
+  animation: drawThread 900ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-draw-thread {
+    animation: none;
+    stroke-dasharray: none;
+    stroke-dashoffset: 0;
+  }
+}
