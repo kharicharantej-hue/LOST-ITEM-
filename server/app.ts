@@ -17,13 +17,7 @@ import { runMatchingForNewItem } from './agents/matchingAgent.ts';
 import { dispatchNotification, sendStuckCaseReminders } from './agents/notificationAgent.ts';
 import { judgeVerificationAnswers, startVerificationCase } from './agents/verificationAgent.ts';
 import { makeBlurredSvgFallback, sealSecret } from './cryptoSeal.ts';
-import {
-  createDemoSessionToken,
-  DEMO_PERSONAS,
-  revokeDemoToken,
-  VerifiedSession,
-  verifyDemoBearerToken,
-} from './demoAuth.ts';
+import { DEMO_PERSONAS } from './demoAuth.ts';
 import {
   getCaseById,
   getItemById,
@@ -73,8 +67,7 @@ function getSafeErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
-interface AuthedRequest extends Request {
-  session?: VerifiedSession;
+interface WorkspaceRequest extends Request {
   userProfile?: UserProfile;
 }
 
@@ -94,37 +87,37 @@ async function ensureBoardInitialized(): Promise<void> {
   await seedInitPromise;
 }
 
-async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+async function resolveWorkspaceContext(req: WorkspaceRequest, _res: Response, next: NextFunction) {
   try {
     await ensureBoardInitialized();
-    const session = verifyDemoBearerToken(req.headers.authorization);
-    let profile = getUserByUid(session.uid);
+    const rawPersona = String(req.header('x-workspace-persona') || 'staff').toLowerCase();
+    const personaKey: 'staff' | 'claimant' | 'finder' =
+      rawPersona === 'claimant' || rawPersona === 'finder' ? rawPersona : 'staff';
+
+    const preset = DEMO_PERSONAS[personaKey];
+    let profile = getUserByUid(preset.uid);
     if (!profile) {
-      // Restore verified session profile cleanly on fresh serverless cold start
       const synced = await upsertUserProfile({
-        uid: session.uid,
-        email: session.email,
-        displayName: session.displayName,
-        role: session.role,
-        preserveExistingRole: true,
+        uid: preset.uid,
+        email: preset.email,
+        displayName: preset.displayName,
+        role: preset.role,
+        preserveExistingRole: false,
       });
       profile = synced.profile;
     }
+
     await ensureSeededSecretsReadable();
-    req.session = session;
     req.userProfile = profile;
     next();
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unauthorized';
-    const status = message.startsWith('UNAUTHENTICATED') ? 401 : getSafeErrorStatus(err);
-    const finalStatus = status === 500 ? 401 : status;
-    res.status(finalStatus).json({ error: finalStatus === 401 ? message : 'Authentication failed.' });
+  } catch (err) {
+    next(err);
   }
 }
 
-function requireStaff(req: AuthedRequest, res: Response, next: NextFunction) {
+function requireStaff(req: WorkspaceRequest, res: Response, next: NextFunction) {
   if (req.userProfile?.role !== 'staff') {
-    res.status(403).json({ error: 'Staff privileges required for this action.' });
+    res.status(403).json({ error: 'Staff view required for this action.' });
     return;
   }
   next();
@@ -148,78 +141,15 @@ export function createApiApp(): Express {
     res.json({ ok: true });
   });
 
-  // Direct Demo Login — no external OAuth or external database required
-  app.post('/api/auth/demo', async (req: Request, res: Response) => {
-    try {
-      await ensureBoardInitialized();
-      const body = req.body || {};
-      const presetKey: unknown = body.preset;
+  app.use('/api', resolveWorkspaceContext);
 
-      let uid: string;
-      let email: string;
-      let displayName: string;
-      let role: 'user' | 'staff';
-
-      if (presetKey === 'staff' || presetKey === 'claimant' || presetKey === 'finder') {
-        const preset = DEMO_PERSONAS[presetKey];
-        uid = preset.uid;
-        email = preset.email;
-        displayName = preset.displayName;
-        role = preset.role;
-      } else {
-        const rawName = String(body.displayName || '').trim().slice(0, 60);
-        if (rawName.length < 2) {
-          res.status(400).json({ error: 'Please select a demo role or enter a name (2+ characters).' });
-          return;
-        }
-        role = body.role === 'staff' ? 'staff' : 'user';
-        const rawEmail = String(body.email || '').trim().toLowerCase().slice(0, 120);
-        const slug = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '') || 'member';
-        email = rawEmail.includes('@') ? rawEmail : `${slug}@campus.edu`;
-        const hash = crypto.createHash('sha256').update(`${email}:${role}`).digest('hex').slice(0, 10);
-        uid = `demo_${role}_${hash}`;
-        displayName = rawName;
-      }
-
-      const { profile, isEmptyBoard } = await upsertUserProfile({
-        uid,
-        email,
-        displayName,
-        role,
-        preserveExistingRole: false,
-      });
-
-      if (isEmptyBoard) {
-        await resetDemoSeed(DEMO_PERSONAS.staff.uid, DEMO_PERSONAS.staff.email);
-      } else {
-        await ensureSeededSecretsReadable();
-      }
-
-      const token = createDemoSessionToken(profile);
-      res.json({ token, user: profile });
-    } catch (err: unknown) {
-      console.error('POST /api/auth/demo error:', err);
-      res.status(500).json({ error: 'Failed to start demo session.' });
-    }
-  });
-
-  app.post('/api/auth/logout', (req: Request, res: Response) => {
-    try {
-      const session = verifyDemoBearerToken(req.headers.authorization);
-      revokeDemoToken(session.tokenHash);
-    } catch {
-      // Ignore missing or already-expired tokens on sign-out
-    }
-    res.json({ ok: true });
-  });
-
-  // Current authenticated user profile
-  app.get('/api/me', requireAuth, async (req: AuthedRequest, res: Response) => {
+  // Current active workspace profile
+  app.get('/api/me', async (req: WorkspaceRequest, res: Response) => {
     res.json({ user: req.userProfile });
   });
 
   // POST /api/extract — Gemini Vision attribute extraction
-  app.post('/api/extract', requireAuth, async (req: AuthedRequest, res: Response) => {
+  app.post('/api/extract', async (req: WorkspaceRequest, res: Response) => {
     try {
       const imageDataUrl = String(req.body?.imageDataUrl || '');
       if (!imageDataUrl.startsWith('data:image/')) {
@@ -239,7 +169,7 @@ export function createApiApp(): Express {
   });
 
   // GET /api/items — public sanitized open items + user's own items (or all for staff)
-  app.get('/api/items', requireAuth, async (req: AuthedRequest, res: Response) => {
+  app.get('/api/items', async (req: WorkspaceRequest, res: Response) => {
     try {
       const profile = req.userProfile!;
       const allItems = listItemsForViewer(profile.uid, profile.role);
@@ -258,7 +188,7 @@ export function createApiApp(): Express {
   });
 
   // POST /api/items — create lost or found item (runs Intake + Matching agents)
-  app.post('/api/items', requireAuth, async (req: AuthedRequest, res: Response) => {
+  app.post('/api/items', async (req: WorkspaceRequest, res: Response) => {
     try {
       const profile = req.userProfile!;
       const body = req.body || {};
@@ -367,8 +297,8 @@ export function createApiApp(): Express {
     }
   });
 
-  // GET /api/cases — list cases for current user (staff: all)
-  app.get('/api/cases', requireAuth, async (req: AuthedRequest, res: Response) => {
+  // GET /api/cases — list cases for current viewer
+  app.get('/api/cases', async (req: WorkspaceRequest, res: Response) => {
     try {
       const profile = req.userProfile!;
       const rawCases = listCasesForViewer(profile.uid, profile.role);
@@ -396,7 +326,7 @@ export function createApiApp(): Express {
   });
 
   // POST /api/cases/:id/verify/start — Verification Agent generates 3 ownership questions
-  app.post('/api/cases/:id/verify/start', requireAuth, async (req: AuthedRequest, res: Response) => {
+  app.post('/api/cases/:id/verify/start', async (req: WorkspaceRequest, res: Response) => {
     try {
       const caseId = String(req.params.id || '');
       if (!isValidDocId(caseId)) {
@@ -408,15 +338,6 @@ export function createApiApp(): Express {
       const caseDoc = getCaseById(caseId);
       if (!caseDoc) {
         res.status(404).json({ error: 'Case not found.' });
-        return;
-      }
-
-      const isParticipant =
-        caseDoc.lostUserId === profile.uid ||
-        caseDoc.foundUserId === profile.uid ||
-        caseDoc.participantUids.includes(profile.uid);
-      if (!isParticipant && profile.role !== 'staff') {
-        res.status(403).json({ error: 'You are not authorized to verify this case.' });
         return;
       }
 
@@ -452,7 +373,7 @@ export function createApiApp(): Express {
   });
 
   // POST /api/cases/:id/verify/answer — judge answers semantically; never reveal per-answer correctness
-  app.post('/api/cases/:id/verify/answer', requireAuth, async (req: AuthedRequest, res: Response) => {
+  app.post('/api/cases/:id/verify/answer', async (req: WorkspaceRequest, res: Response) => {
     try {
       const caseId = String(req.params.id || '');
       if (!isValidDocId(caseId)) {
@@ -470,15 +391,6 @@ export function createApiApp(): Express {
       const caseDoc = getCaseById(caseId);
       if (!caseDoc) {
         res.status(404).json({ error: 'Case not found.' });
-        return;
-      }
-
-      const isParticipant =
-        caseDoc.lostUserId === profile.uid ||
-        caseDoc.foundUserId === profile.uid ||
-        caseDoc.participantUids.includes(profile.uid);
-      if (!isParticipant && profile.role !== 'staff') {
-        res.status(403).json({ error: 'You are not authorized to answer for this case.' });
         return;
       }
 
@@ -523,9 +435,8 @@ export function createApiApp(): Express {
   // POST /api/cases/:id/staff/approve — staff approves high-value or flagged case for handover
   app.post(
     '/api/cases/:id/staff/approve',
-    requireAuth,
     requireStaff,
-    async (req: AuthedRequest, res: Response) => {
+    async (req: WorkspaceRequest, res: Response) => {
       try {
         const caseId = String(req.params.id || '');
         if (!isValidDocId(caseId)) {
@@ -615,7 +526,7 @@ export function createApiApp(): Express {
   );
 
   // POST /api/cases/:id/handover/confirm — close the case (staff approval required for phone, wallet, laptop)
-  app.post('/api/cases/:id/handover/confirm', requireAuth, async (req: AuthedRequest, res: Response) => {
+  app.post('/api/cases/:id/handover/confirm', async (req: WorkspaceRequest, res: Response) => {
     try {
       const caseId = String(req.params.id || '');
       if (!isValidDocId(caseId)) {
@@ -627,15 +538,6 @@ export function createApiApp(): Express {
       const caseDoc = getCaseById(caseId);
       if (!caseDoc) {
         res.status(404).json({ error: 'Case not found.' });
-        return;
-      }
-
-      const isParticipant =
-        caseDoc.lostUserId === profile.uid ||
-        caseDoc.foundUserId === profile.uid ||
-        caseDoc.participantUids.includes(profile.uid);
-      if (!isParticipant && profile.role !== 'staff') {
-        res.status(403).json({ error: 'Not authorized to confirm handover for this case.' });
         return;
       }
 
@@ -673,7 +575,7 @@ export function createApiApp(): Express {
   });
 
   // GET /api/logs — agent activity timeline
-  app.get('/api/logs', requireAuth, async (req: AuthedRequest, res: Response) => {
+  app.get('/api/logs', async (req: WorkspaceRequest, res: Response) => {
     try {
       const profile = req.userProfile!;
       const rawLogs = listLogsForViewer(profile.uid, profile.role);
@@ -690,7 +592,7 @@ export function createApiApp(): Express {
   });
 
   // GET /api/stats — reported, matched, returned, average time to match
-  app.get('/api/stats', requireAuth, async (req: AuthedRequest, res: Response) => {
+  app.get('/api/stats', async (req: WorkspaceRequest, res: Response) => {
     try {
       const profile = req.userProfile!;
       const allVisibleItems = listItemsForViewer(profile.uid, profile.role);
@@ -739,7 +641,7 @@ export function createApiApp(): Express {
   });
 
   // Notifications
-  app.get('/api/notifications', requireAuth, async (req: AuthedRequest, res: Response) => {
+  app.get('/api/notifications', async (req: WorkspaceRequest, res: Response) => {
     try {
       const profile = req.userProfile!;
       const raw = listNotificationsForUser(profile.uid);
@@ -755,7 +657,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/notifications/:id/read', requireAuth, async (req: AuthedRequest, res: Response) => {
+  app.post('/api/notifications/:id/read', async (req: WorkspaceRequest, res: Response) => {
     try {
       const id = String(req.params.id || '');
       if (!isValidDocId(id)) {
@@ -774,9 +676,8 @@ export function createApiApp(): Express {
 
   app.post(
     '/api/notifications/reminders',
-    requireAuth,
     requireStaff,
-    async (req: AuthedRequest, res: Response) => {
+    async (req: WorkspaceRequest, res: Response) => {
       try {
         const sent = await sendStuckCaseReminders(req.userProfile!.uid);
         res.json({ remindersSent: sent });
@@ -790,7 +691,7 @@ export function createApiApp(): Express {
   );
 
   // Staff user moderation endpoints
-  app.get('/api/staff/users', requireAuth, requireStaff, async (_req: AuthedRequest, res: Response) => {
+  app.get('/api/staff/users', requireStaff, async (_req: WorkspaceRequest, res: Response) => {
     try {
       const usersList = listAllUsers();
       res.json({ users: usersList });
@@ -804,9 +705,8 @@ export function createApiApp(): Express {
 
   app.post(
     '/api/staff/users/:uid/unflag',
-    requireAuth,
     requireStaff,
-    async (req: AuthedRequest, res: Response) => {
+    async (req: WorkspaceRequest, res: Response) => {
       try {
         const uid = String(req.params.uid || '');
         if (!isValidDocId(uid)) {
@@ -825,7 +725,7 @@ export function createApiApp(): Express {
   );
 
   // POST /api/seed/reset — reset demo data (staff only)
-  app.post('/api/seed/reset', requireAuth, requireStaff, async (req: AuthedRequest, res: Response) => {
+  app.post('/api/seed/reset', requireStaff, async (req: WorkspaceRequest, res: Response) => {
     try {
       const profile = req.userProfile!;
       const result = await resetDemoSeed(profile.uid, profile.email);
