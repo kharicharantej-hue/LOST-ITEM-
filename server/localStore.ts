@@ -16,7 +16,12 @@ export interface LocalStoreData {
   notifications: Record<string, NotificationDoc>;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NOW_REGION
+);
+const DATA_DIR = IS_SERVERLESS
+  ? path.join('/tmp', 'lfd-data')
+  : path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.join(DATA_DIR, 'evidence-store.json');
 
 function emptyStore(): LocalStoreData {
@@ -56,10 +61,14 @@ function loadStoreFromDisk(): LocalStoreData {
 
 function persistStore(store: LocalStoreData): Promise<void> {
   writeChain = writeChain.then(async () => {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmpPath = `${STORE_PATH}.${process.pid}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
-    fs.renameSync(tmpPath, STORE_PATH);
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      const tmpPath = `${STORE_PATH}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
+      fs.renameSync(tmpPath, STORE_PATH);
+    } catch (err) {
+      console.warn('Local store persistence warning (continuing in memory):', err);
+    }
   });
   return writeChain;
 }

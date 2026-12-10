@@ -48,15 +48,19 @@ export const DEMO_PERSONAS: Record<'staff' | 'claimant' | 'finder', DemoPresetCo
 export interface VerifiedSession {
   uid: string;
   email: string;
+  displayName: string;
   role: UserRole;
   tokenHash: string;
 }
 
-export function createDemoSessionToken(user: Pick<UserProfile, 'uid' | 'email' | 'role'>): string {
+export function createDemoSessionToken(
+  user: Pick<UserProfile, 'uid' | 'email' | 'displayName' | 'role'>
+): string {
   const now = Date.now();
   const payload = {
     uid: user.uid,
     email: user.email,
+    displayName: user.displayName,
     role: user.role,
     iat: now,
     exp: now + SESSION_TTL_MS,
@@ -97,7 +101,7 @@ export function verifyDemoBearerToken(authHeader?: string): VerifiedSession {
     throw new Error('UNAUTHENTICATED: Session has been signed out.');
   }
 
-  let parsed: { uid?: string; email?: string; role?: UserRole; exp?: number };
+  let parsed: { uid?: string; email?: string; displayName?: string; role?: UserRole; exp?: number };
   try {
     parsed = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
   } catch {
@@ -111,6 +115,7 @@ export function verifyDemoBearerToken(authHeader?: string): VerifiedSession {
   return {
     uid: parsed.uid,
     email: parsed.email,
+    displayName: parsed.displayName || parsed.email.split('@')[0],
     role: parsed.role === 'staff' ? 'staff' : 'user',
     tokenHash,
   };
